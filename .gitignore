@@ -14,4 +14,6 @@ node_modules/
 .next/
 .expo/
 dist/
+build/tsconfig.tsbuildinfo
+dist/
 build/
