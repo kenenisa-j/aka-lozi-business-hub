@@ -1,0 +1,76 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1797152356757,
+      "tag": "0000_familiar_hairball",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797152901979,
+      "tag": "0001_productive_johnny_blaze",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797152905013,
+      "tag": "0002_security_rls_and_seeds",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797187821956,
+      "tag": "0003_clammy_moira_mactaggert",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797188038379,
+      "tag": "0004_fair_venus",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797188043420,
+      "tag": "0005_finance_accounts_expenses_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797252432952,
+      "tag": "0006_expense_approval_workflow",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797252442062,
+      "tag": "0007_expense_approval_workflow_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797253176163,
+      "tag": "0008_expense_payments_and_reimbursements",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797253203547,
+      "tag": "0009_expense_payments_security",
+      "breakpoints": true
+    }
+  ]
+}

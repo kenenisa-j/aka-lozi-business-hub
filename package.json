@@ -1,0 +1,9 @@
+{
+  "name": "aka-lozi-business-hub",
+  "private": true,
+  "scripts": {
+    "dev:api": "npm --prefix apps/api run dev",
+    "build:api": "npm --prefix apps/api run build",
+    "install:api": "npm --prefix apps/api install"
+  }
+}
