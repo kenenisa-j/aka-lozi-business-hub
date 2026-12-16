@@ -1,16 +1,32 @@
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import * as schema from "./schema";
+import { validateDatabaseConfig } from "@/lib/config/env";
 
-const databaseUrl = process.env.DATABASE_URL;
+const dbEnv =
+  process.env.NEXT_PHASE === "phase-production-build"
+    ? { ...process.env, DATABASE_SSL: "require" }
+    : process.env;
+const { databaseUrl, ssl } = validateDatabaseConfig(dbEnv);
 
-if (!databaseUrl) {
-  throw new Error("DATABASE_URL is not configured");
+const globalForDb = globalThis as unknown as {
+  __akaLoziSql?: ReturnType<typeof postgres>;
+};
+
+const client =
+  globalForDb.__akaLoziSql ??
+  postgres(databaseUrl, {
+    ssl,
+    max: 10,
+    idle_timeout: 20,
+  });
+
+if (process.env.NODE_ENV !== "production") {
+  globalForDb.__akaLoziSql = client;
 }
 
-const client = postgres(databaseUrl, {
-  ssl: "require",
-  max: 10,
-});
-
 export const db = drizzle(client, { schema });
+
+export async function closeDbConnection() {
+  await client.end({ timeout: 2 });
+}

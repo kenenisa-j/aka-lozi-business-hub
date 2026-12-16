@@ -1,5 +1,13 @@
 import { ZodError } from "zod";
 import { ApiError } from "@/lib/auth/supabase-request";
+import {
+  InvalidJsonBodyError,
+  MAX_JSON_BODY_BYTES,
+  PayloadTooLargeError,
+  readJsonBodyStreamWithLimit,
+} from "@/lib/security/body-limit";
+
+export { MAX_JSON_BODY_BYTES };
 
 export function errorResponse(error: unknown) {
   if (error instanceof ApiError) {
@@ -31,9 +39,15 @@ export function errorResponse(error: unknown) {
 
 export async function parseJsonBody(request: Request): Promise<unknown> {
   try {
-    return await request.json();
-  } catch {
-    throw new ApiError("Request body must be valid JSON", 400);
+    return await readJsonBodyStreamWithLimit(request, MAX_JSON_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof PayloadTooLargeError) {
+      throw new ApiError(error.message, 413);
+    }
+    if (error instanceof InvalidJsonBodyError) {
+      throw new ApiError(error.message, 400);
+    }
+    throw error;
   }
 }
 
