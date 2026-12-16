@@ -1,0 +1,19 @@
+services:
+  postgres-integration:
+    image: postgres:16-alpine
+    container_name: aka-lozi-integration-db
+    environment:
+      POSTGRES_USER: aka_lozi_test_runner
+      POSTGRES_PASSWORD: aka_lozi_ephemeral_pass
+      POSTGRES_DB: aka_lozi_integration
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ./apps/api/tests/integration/init-supabase-auth-stub.sql:/docker-entrypoint-initdb.d/01-auth-stub.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aka_lozi_test_runner -d aka_lozi_integration"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
