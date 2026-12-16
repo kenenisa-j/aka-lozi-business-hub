@@ -1082,6 +1082,27 @@
           "method": "btree",
           "concurrently": false
         },
+        "financial_accounts_id_business_idx": {
+          "name": "financial_accounts_id_business_idx",
+          "columns": [
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "business_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
         "financial_accounts_business_active_idx": {
           "name": "financial_accounts_business_active_idx",
           "columns": [

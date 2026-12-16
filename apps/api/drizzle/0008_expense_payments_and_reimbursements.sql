@@ -35,16 +35,16 @@ CREATE TABLE "expense_payments" (
 );
 --> statement-breakpoint
 ALTER TABLE "expenses" ADD COLUMN "payment_status" "expense_payment_derived_status" DEFAULT 'unpaid' NOT NULL;--> statement-breakpoint
-ALTER TABLE "expense_payment_reversals" ADD CONSTRAINT "expense_payment_reversals_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "expense_payment_reversals" ADD CONSTRAINT "expense_payment_reversals_payment_business_fk" FOREIGN KEY ("payment_id","business_id") REFERENCES "public"."expense_payments"("id","business_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "expense_payment_reversals" ADD CONSTRAINT "expense_payment_reversals_expense_business_fk" FOREIGN KEY ("expense_id","business_id") REFERENCES "public"."expenses"("id","business_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "expense_payments" ADD CONSTRAINT "expense_payments_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "expense_payments" ADD CONSTRAINT "expense_payments_expense_business_fk" FOREIGN KEY ("expense_id","business_id") REFERENCES "public"."expenses"("id","business_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "expense_payments" ADD CONSTRAINT "expense_payments_account_business_fk" FOREIGN KEY ("financial_account_id","business_id") REFERENCES "public"."financial_accounts"("id","business_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "expense_payment_reversals_id_business_idx" ON "expense_payment_reversals" USING btree ("id","business_id");--> statement-breakpoint
 CREATE INDEX "expense_payment_reversals_payment_idx" ON "expense_payment_reversals" USING btree ("business_id","payment_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "expense_payments_business_idempotency_idx" ON "expense_payments" USING btree ("business_id","idempotency_key");--> statement-breakpoint
 CREATE UNIQUE INDEX "expense_payments_id_business_idx" ON "expense_payments" USING btree ("id","business_id");--> statement-breakpoint
 CREATE INDEX "expense_payments_expense_idx" ON "expense_payments" USING btree ("business_id","expense_id","created_at");--> statement-breakpoint
 CREATE INDEX "expense_payments_account_idx" ON "expense_payments" USING btree ("business_id","financial_account_id","created_at");--> statement-breakpoint
-CREATE INDEX "expense_payments_paid_by_idx" ON "expense_payments" USING btree ("business_id","paid_by_user_id");
+CREATE INDEX "expense_payments_paid_by_idx" ON "expense_payments" USING btree ("business_id","paid_by_user_id");--> statement-breakpoint
+ALTER TABLE "expense_payment_reversals" ADD CONSTRAINT "expense_payment_reversals_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "expense_payment_reversals" ADD CONSTRAINT "expense_payment_reversals_payment_business_fk" FOREIGN KEY ("payment_id","business_id") REFERENCES "public"."expense_payments"("id","business_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "expense_payment_reversals" ADD CONSTRAINT "expense_payment_reversals_expense_business_fk" FOREIGN KEY ("expense_id","business_id") REFERENCES "public"."expenses"("id","business_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "expense_payments" ADD CONSTRAINT "expense_payments_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "expense_payments" ADD CONSTRAINT "expense_payments_expense_business_fk" FOREIGN KEY ("expense_id","business_id") REFERENCES "public"."expenses"("id","business_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "expense_payments" ADD CONSTRAINT "expense_payments_account_business_fk" FOREIGN KEY ("financial_account_id","business_id") REFERENCES "public"."financial_accounts"("id","business_id") ON DELETE restrict ON UPDATE no action;

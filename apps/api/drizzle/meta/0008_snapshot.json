@@ -1991,6 +1991,27 @@
           "method": "btree",
           "with": {}
         },
+        "financial_accounts_id_business_idx": {
+          "name": "financial_accounts_id_business_idx",
+          "columns": [
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "business_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "financial_accounts_business_active_idx": {
           "name": "financial_accounts_business_active_idx",
           "columns": [

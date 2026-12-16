@@ -8,11 +8,14 @@ import {
   type BootstrapFoundersInput,
   EQUAL_FOUNDER_SHARES,
 } from "./bootstrap-schema";
+import type { AuthenticatedContext } from "@/lib/auth/authorization";
+import { SYSTEM_CHART_OF_ACCOUNTS } from "@/lib/finance/chart-of-accounts";
 import {
   auditLogs,
   businesses,
   businessMembers,
   businessSettings,
+  chartOfAccounts,
   profiles,
 } from "./schema";
 
@@ -35,14 +38,23 @@ export const EXPECTED_TOTAL_FOUNDER_SHARES = 3;
  * - Assigns `ownershipShares = 1` to each founder (total = 3 shares, exact 1/3 each).
  * - Assigns `role = "partner"` to all three founders equally.
  * - Rejects repeated execution if the `aka-lozi` workspace already exists.
- * - Must only be invoked from a trusted server/CLI context, never from unauthenticated clients.
+ * - Must only be invoked by trusted server code; API callers pass the verified actor context.
+ *   The actor may be omitted only by a trusted CLI invocation.
  */
 export async function bootstrapAkaLoziWorkspace(
   rawInput: BootstrapFoundersInput,
+  actor?: AuthenticatedContext,
 ) {
   const { founders } = bootstrapFoundersSchema.parse(rawInput);
   const now = new Date();
-  const requestId = crypto.randomUUID();
+  const requestId = actor?.requestId ?? crypto.randomUUID();
+  const founderIds = founders.map((founder) => founder.userId);
+
+  if (actor && !founderIds.includes(actor.userId)) {
+    throw new Error(
+      "Forbidden: only a configured founder can bootstrap the workspace",
+    );
+  }
 
   return db.transaction(async (tx) => {
     // Serialize concurrent bootstrap attempts at the database transaction level.
@@ -58,11 +70,10 @@ export async function bootstrapAkaLoziWorkspace(
 
     if (existing.length > 0) {
       throw new Error(
-        `Workspace "${AKA_LOZI_SLUG}" has already been bootstrapped (id: ${existing[0].id}).`,
+        `Conflict: Workspace "${AKA_LOZI_SLUG}" has already been bootstrapped.`,
       );
     }
 
-    const founderIds = founders.map((f) => f.userId);
     const authRows = await tx.execute(
       sql`SELECT id::text AS id FROM auth.users WHERE id IN (${sql.join(
         founderIds.map((id) => sql`${id}::uuid`),
@@ -77,7 +88,7 @@ export async function bootstrapAkaLoziWorkspace(
 
     if (missingIds.length > 0) {
       throw new Error(
-        `Cannot bootstrap: Supabase Auth user(s) not found: ${missingIds.join(", ")}`,
+        "Conflict: All configured founder accounts must exist in Supabase Auth before onboarding.",
       );
     }
 
@@ -89,7 +100,14 @@ export async function bootstrapAkaLoziWorkspace(
           fullName: founder.fullName,
           phone: founder.phone ?? null,
         })
-        .onConflictDoNothing({ target: profiles.id });
+        .onConflictDoUpdate({
+          target: profiles.id,
+          set: {
+            fullName: founder.fullName,
+            phone: founder.phone ?? null,
+            updatedAt: now,
+          },
+        });
     }
 
     const [business] = await tx
@@ -98,9 +116,22 @@ export async function bootstrapAkaLoziWorkspace(
         name: AKA_LOZI_NAME,
         slug: AKA_LOZI_SLUG,
         status: "active",
-        createdBy: founders[0].userId,
+        createdBy: actor?.userId ?? founders[0].userId,
       })
       .returning();
+
+    await tx
+      .insert(chartOfAccounts)
+      .values(
+        SYSTEM_CHART_OF_ACCOUNTS.map((account) => ({
+          businessId: business.id,
+          ...account,
+          isSystemAccount: true,
+        })),
+      )
+      .onConflictDoNothing({
+        target: [chartOfAccounts.businessId, chartOfAccounts.accountCode],
+      });
 
     await tx.insert(businessSettings).values({
       businessId: business.id,
@@ -132,7 +163,7 @@ export async function bootstrapAkaLoziWorkspace(
 
     await tx.insert(auditLogs).values({
       businessId: business.id,
-      actorUserId: null,
+      actorUserId: actor?.userId ?? null,
       action: "business.bootstrapped",
       entityType: "business",
       entityId: business.id,

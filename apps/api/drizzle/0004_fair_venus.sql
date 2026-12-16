@@ -55,12 +55,6 @@ CREATE TABLE "financial_accounts" (
 	CONSTRAINT "financial_accounts_opening_balance_check" CHECK ("financial_accounts"."opening_balance" >= 0)
 );
 --> statement-breakpoint
-ALTER TABLE "expense_categories" ADD CONSTRAINT "expense_categories_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "expense_items" ADD CONSTRAINT "expense_items_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "expense_items" ADD CONSTRAINT "expense_items_expense_business_fk" FOREIGN KEY ("expense_id","business_id") REFERENCES "public"."expenses"("id","business_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "expenses" ADD CONSTRAINT "expenses_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "expenses" ADD CONSTRAINT "expenses_category_business_fk" FOREIGN KEY ("category_id","business_id") REFERENCES "public"."expense_categories"("id","business_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "financial_accounts" ADD CONSTRAINT "financial_accounts_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "expense_categories_business_name_idx" ON "expense_categories" USING btree ("business_id","name");--> statement-breakpoint
 CREATE UNIQUE INDEX "expense_categories_id_business_idx" ON "expense_categories" USING btree ("id","business_id");--> statement-breakpoint
 CREATE INDEX "expense_categories_business_active_idx" ON "expense_categories" USING btree ("business_id","is_active");--> statement-breakpoint
@@ -72,4 +66,11 @@ CREATE INDEX "expenses_business_status_idx" ON "expenses" USING btree ("business
 CREATE INDEX "expenses_business_date_idx" ON "expenses" USING btree ("business_id","expense_date");--> statement-breakpoint
 CREATE INDEX "expenses_created_by_idx" ON "expenses" USING btree ("created_by_user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "financial_accounts_business_name_idx" ON "financial_accounts" USING btree ("business_id","name");--> statement-breakpoint
-CREATE INDEX "financial_accounts_business_active_idx" ON "financial_accounts" USING btree ("business_id","is_active");
+CREATE UNIQUE INDEX "financial_accounts_id_business_idx" ON "financial_accounts" USING btree ("id","business_id");--> statement-breakpoint
+CREATE INDEX "financial_accounts_business_active_idx" ON "financial_accounts" USING btree ("business_id","is_active");--> statement-breakpoint
+ALTER TABLE "expense_categories" ADD CONSTRAINT "expense_categories_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "expense_items" ADD CONSTRAINT "expense_items_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "expense_items" ADD CONSTRAINT "expense_items_expense_business_fk" FOREIGN KEY ("expense_id","business_id") REFERENCES "public"."expenses"("id","business_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "expenses" ADD CONSTRAINT "expenses_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "expenses" ADD CONSTRAINT "expenses_category_business_fk" FOREIGN KEY ("category_id","business_id") REFERENCES "public"."expense_categories"("id","business_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "financial_accounts" ADD CONSTRAINT "financial_accounts_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "public"."businesses"("id") ON DELETE restrict ON UPDATE no action;

@@ -71,6 +71,69 @@
       "when": 1797253203547,
       "tag": "0009_expense_payments_security",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797255807381,
+      "tag": "0010_bouncy_maestro",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797259474353,
+      "tag": "0011_clever_phil_sheldon",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797261053842,
+      "tag": "0012_expense_ledger_integration",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797336399083,
+      "tag": "0013_repair_expense_approval_enum_comparison",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797337890922,
+      "tag": "0014_founder_finance",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797339820831,
+      "tag": "0015_founder_finance_seed_repair",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797341202538,
+      "tag": "0016_suppliers_procurement",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797341202539,
+      "tag": "0017_fix_procurement_deferred_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797341202540,
+      "tag": "0018_inventory_management_extension",
+      "breakpoints": true
     }
   ]
 }
