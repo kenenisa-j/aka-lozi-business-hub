@@ -1,26 +1,16 @@
-import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
+import { auditLogs } from "@/db/schema";
 import {
-  auditLogs,
-  businessMembers,
-  rolePermissions,
-} from "@/db/schema";
+  requireActiveMember as requireActiveMemberWithExecutor,
+  requireBusinessPermission as requireBusinessPermissionWithExecutor,
+  requireBusinessRole as requireBusinessRoleWithExecutor,
+  type ActiveMembership,
+  type AuthenticatedContext,
+  type DbExecutor,
+  type MemberRole,
+} from "./authorization-core";
 
-export type MemberRole = "partner" | "manager" | "accountant" | "staff";
-export type DbExecutor = Pick<typeof db, "select" | "insert">;
-
-export interface AuthenticatedContext {
-  userId: string;
-  requestId: string;
-}
-
-export interface ActiveMembership {
-  id: string;
-  businessId: string;
-  userId: string;
-  role: MemberRole;
-  ownershipShares: number;
-}
+export type { ActiveMembership, AuthenticatedContext, DbExecutor, MemberRole };
 
 /**
  * NOTE ON RLS & PRIVILEGED DB CONNECTIONS:
@@ -33,29 +23,7 @@ export async function requireActiveMember(
   businessId: string,
   executor: DbExecutor = db,
 ): Promise<ActiveMembership> {
-  const rows = await executor
-    .select({
-      id: businessMembers.id,
-      businessId: businessMembers.businessId,
-      userId: businessMembers.userId,
-      role: businessMembers.role,
-      ownershipShares: businessMembers.ownershipShares,
-    })
-    .from(businessMembers)
-    .where(
-      and(
-        eq(businessMembers.businessId, businessId),
-        eq(businessMembers.userId, actor.userId),
-        eq(businessMembers.status, "active"),
-      ),
-    )
-    .limit(1);
-
-  if (rows.length === 0) {
-    throw new Error("Forbidden: active business membership required");
-  }
-
-  return rows[0];
+  return requireActiveMemberWithExecutor(actor, businessId, executor);
 }
 
 export async function requireBusinessRole(
@@ -64,11 +32,12 @@ export async function requireBusinessRole(
   allowedRoles: readonly MemberRole[],
   executor: DbExecutor = db,
 ): Promise<ActiveMembership> {
-  const membership = await requireActiveMember(actor, businessId, executor);
-  if (!allowedRoles.includes(membership.role)) {
-    throw new Error("Forbidden: insufficient role");
-  }
-  return membership;
+  return requireBusinessRoleWithExecutor(
+    actor,
+    businessId,
+    allowedRoles,
+    executor,
+  );
 }
 
 export async function requireBusinessPermission(
@@ -77,23 +46,12 @@ export async function requireBusinessPermission(
   permissionKey: string,
   executor: DbExecutor = db,
 ): Promise<ActiveMembership> {
-  const membership = await requireActiveMember(actor, businessId, executor);
-  const perms = await executor
-    .select({ permissionKey: rolePermissions.permissionKey })
-    .from(rolePermissions)
-    .where(
-      and(
-        eq(rolePermissions.role, membership.role),
-        eq(rolePermissions.permissionKey, permissionKey),
-      ),
-    )
-    .limit(1);
-
-  if (perms.length === 0) {
-    throw new Error(`Forbidden: missing permission "${permissionKey}"`);
-  }
-
-  return membership;
+  return requireBusinessPermissionWithExecutor(
+    actor,
+    businessId,
+    permissionKey,
+    executor,
+  );
 }
 
 export interface AuditLogInput {

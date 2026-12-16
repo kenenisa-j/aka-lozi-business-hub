@@ -9,6 +9,8 @@
     "lint": "next lint",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
+    "db:generate:fresh": "drizzle-kit generate --config=drizzle.fresh.config.ts",
+    "db:migrate:fresh": "drizzle-kit migrate --config=drizzle.fresh.config.ts",
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {

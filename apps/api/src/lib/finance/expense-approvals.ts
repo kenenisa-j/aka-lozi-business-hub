@@ -1,11 +1,13 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   businessMembers,
   businesses,
+  expenseAllocations,
   expenseApprovals,
   expenseApprovalRounds,
   expenses,
+  profiles,
 } from "@/db/schema";
 import {
   requireBusinessRole,
@@ -17,8 +19,16 @@ import {
   resolveApprovalRoundDecision,
   type CompletedApprovalDecision,
 } from "@/lib/finance/approval-rules";
+import { createEqualExpenseAllocations } from "@/lib/finance/expense-accounting-rules";
+import { recognizeApprovedExpenseInTransaction } from "@/lib/finance/expense-ledger";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type FundingTreatment =
+  | "company_funds"
+  | "personal_funds"
+  | "founder_loan"
+  | "capital_contribution";
+
 export interface ApprovalDecisionInput {
   businessId: string;
   expenseId: string;
@@ -26,6 +36,68 @@ export interface ApprovalDecisionInput {
   expenseRevisionNumber: number;
   decision: CompletedApprovalDecision;
   comment: string | null;
+}
+
+export async function setExpenseFundingTreatment(
+  actor: AuthenticatedContext,
+  businessId: string,
+  expenseId: string,
+  fundingTreatment: FundingTreatment,
+) {
+  return db.transaction(async (tx) => {
+    await lockBusinessAndRequirePartner(tx, actor, businessId);
+    const [expense] = await tx
+      .select()
+      .from(expenses)
+      .where(
+        and(eq(expenses.id, expenseId), eq(expenses.businessId, businessId)),
+      )
+      .for("update");
+    if (!expense) {
+      throw new Error("Not found: expense not found");
+    }
+    if (expense.status === "posted" || expense.status === "voided") {
+      throw new Error(
+        "Conflict: posted or voided expenses cannot change funding treatment",
+      );
+    }
+    if (expense.fundingTreatment === fundingTreatment) {
+      return { expense, idempotent: true };
+    }
+
+    const [updatedExpense] = await tx
+      .update(expenses)
+      .set({ fundingTreatment, updatedAt: new Date() })
+      .where(
+        and(
+          eq(expenses.id, expenseId),
+          eq(expenses.businessId, businessId),
+        ),
+      )
+      .returning();
+
+    await writeAuditLog(
+      actor,
+      {
+        businessId,
+        action: "expense.funding_treatment_selected",
+        entityType: "expense",
+        entityId: expenseId,
+        oldValues: {
+          fundingTreatment: expense.fundingTreatment,
+          revisionNumber: expense.revisionNumber,
+          status: expense.status,
+        },
+        newValues: {
+          fundingTreatment: updatedExpense.fundingTreatment,
+          revisionNumber: updatedExpense.revisionNumber,
+          status: updatedExpense.status,
+        },
+      },
+      tx,
+    );
+    return { expense: updatedExpense, idempotent: false };
+  });
 }
 
 async function lockBusinessAndRequirePartner(
@@ -55,28 +127,20 @@ export async function submitExpenseForApproval(
   return db.transaction(async (tx) => {
     await lockBusinessAndRequirePartner(tx, actor, businessId);
 
-    if (idempotencyKey) {
-      const [existingKey] = await tx
-        .select()
-        .from(expenseApprovalRounds)
-        .where(
-          and(
-            eq(expenseApprovalRounds.businessId, businessId),
-            eq(expenseApprovalRounds.submittedByUserId, actor.userId),
-            eq(expenseApprovalRounds.idempotencyKey, idempotencyKey),
-          ),
-        )
-        .limit(1);
-
-      if (existingKey) {
-        if (existingKey.expenseId !== expenseId) {
-          throw new Error(
-            "Conflict: idempotency key was already used for another expense",
-          );
-        }
-        return { approvalRound: existingKey, idempotent: true };
-      }
-    }
+    const existingKeys = idempotencyKey
+      ? await tx
+          .select()
+          .from(expenseApprovalRounds)
+          .where(
+            and(
+              eq(expenseApprovalRounds.businessId, businessId),
+              eq(expenseApprovalRounds.submittedByUserId, actor.userId),
+              eq(expenseApprovalRounds.idempotencyKey, idempotencyKey),
+            ),
+          )
+          .limit(1)
+      : [];
+    const existingKey = existingKeys[0];
 
     const [expense] = await tx
       .select()
@@ -88,6 +152,27 @@ export async function submitExpenseForApproval(
 
     if (!expense) {
       throw new Error("Not found: expense not found");
+    }
+    if (existingKey) {
+      if (existingKey.expenseId !== expenseId) {
+        throw new Error(
+          "Conflict: idempotency key was already used for another expense",
+        );
+      }
+      if (
+        existingKey.revisionNumber !== expense.revisionNumber ||
+        existingKey.fundingTreatment !== expense.fundingTreatment
+      ) {
+        throw new Error(
+          "Conflict: approval idempotency key was reused after the expense revision or funding treatment changed",
+        );
+      }
+      return { approvalRound: existingKey, idempotent: true };
+    }
+    if (!expense.fundingTreatment) {
+      throw new Error(
+        "Conflict: set an explicit funding treatment before submitting for approval",
+      );
     }
 
     if (expense.status === "pending_approval") {
@@ -162,6 +247,7 @@ export async function submitExpenseForApproval(
           eq(businessMembers.role, "partner"),
         ),
       )
+      .orderBy(asc(businessMembers.userId))
       .for("update");
 
     if (
@@ -184,6 +270,7 @@ export async function submitExpenseForApproval(
         businessId,
         expenseId,
         revisionNumber: expense.revisionNumber,
+        fundingTreatment: expense.fundingTreatment,
         submittedByUserId: actor.userId,
         idempotencyKey,
         submittedAt: now,
@@ -197,6 +284,34 @@ export async function submitExpenseForApproval(
         expenseId,
         expenseRevisionNumber: expense.revisionNumber,
         founderUserId: founder.userId,
+      })),
+    );
+
+    const allocationRows = createEqualExpenseAllocations(
+      expense.amount,
+      founders.map((founder) => founder.userId),
+    );
+    const founderProfiles = await tx
+      .select({ id: profiles.id, fullName: profiles.fullName })
+      .from(profiles)
+      .where(inArray(
+        profiles.id,
+        founders.map((founder) => founder.userId),
+      ));
+    const profileNameById = new Map(
+      founderProfiles.map((profile) => [profile.id, profile.fullName]),
+    );
+    await tx.insert(expenseAllocations).values(
+      allocationRows.map((allocation) => ({
+        businessId,
+        approvalRoundId: approvalRound.id,
+        expenseId,
+        expenseRevisionNumber: expense.revisionNumber,
+        founderUserId: allocation.founderUserId,
+        founderNameSnapshot:
+          profileNameById.get(allocation.founderUserId) ?? null,
+        allocationOrder: allocation.allocationOrder,
+        allocationAmount: allocation.allocationAmount,
       })),
     );
 
@@ -220,17 +335,25 @@ export async function submitExpenseForApproval(
         entityType: "expense",
         entityId: expenseId,
         oldValues: { status: expense.status },
-        newValues: { status: "pending_approval" },
+        newValues: {
+          status: "pending_approval",
+          fundingTreatment: expense.fundingTreatment,
+        },
         metadata: {
           approvalRoundId: approvalRound.id,
           expenseRevision: expense.revisionNumber,
           requiredApprovals: 3,
+          allocationSnapshot: allocationRows,
         },
       },
       tx,
     );
 
-    return { approvalRound, idempotent: false };
+    return {
+      approvalRound,
+      allocations: allocationRows,
+      idempotent: false,
+    };
   });
 }
 
@@ -314,6 +437,8 @@ export async function decideExpenseApproval(
       round.status !== "pending" ||
       expense.status !== "pending_approval" ||
       expense.revisionNumber !== round.revisionNumber ||
+      !round.fundingTreatment ||
+      expense.fundingTreatment !== round.fundingTreatment ||
       approval.expenseRevisionNumber !== expense.revisionNumber
     ) {
       throw new Error("Conflict: approval request is stale");
@@ -372,6 +497,14 @@ export async function decideExpenseApproval(
             eq(expenses.revisionNumber, round.revisionNumber),
           ),
         );
+      if (finalDecision === "approved") {
+        await recognizeApprovedExpenseInTransaction(
+          tx,
+          actor,
+          expense,
+          round.id,
+        );
+      }
     }
 
     await writeAuditLog(
@@ -384,10 +517,12 @@ export async function decideExpenseApproval(
         newValues: {
           approvalDecision: input.decision,
           comment: input.comment,
+          fundingTreatment: round.fundingTreatment,
         },
         metadata: {
           approvalRoundId: round.id,
           expenseRevision: round.revisionNumber,
+          fundingTreatment: round.fundingTreatment,
           completed: finalDecision !== null,
         },
       },
@@ -402,10 +537,14 @@ export async function decideExpenseApproval(
           action: "expense.approval_round_completed",
           entityType: "expense",
           entityId: input.expenseId,
-          newValues: { status: finalDecision },
+          newValues: {
+            status: finalDecision,
+            fundingTreatment: round.fundingTreatment,
+          },
           metadata: {
             approvalRoundId: round.id,
             expenseRevision: round.revisionNumber,
+            fundingTreatment: round.fundingTreatment,
           },
         },
         tx,
@@ -478,11 +617,31 @@ export async function getExpenseApprovalHistory(
         rounds.map((round) => round.id),
       ),
     );
+  const allocations = await db
+    .select()
+    .from(expenseAllocations)
+    .where(
+      and(
+        eq(expenseAllocations.businessId, businessId),
+        eq(expenseAllocations.expenseId, expenseId),
+        inArray(
+          expenseAllocations.approvalRoundId,
+          rounds.map((round) => round.id),
+        ),
+      ),
+    )
+    .orderBy(
+      asc(expenseAllocations.expenseRevisionNumber),
+      asc(expenseAllocations.allocationOrder),
+    );
 
   return rounds.map((round) => ({
     ...round,
     approvals: approvals.filter(
       (approval) => approval.approvalRoundId === round.id,
+    ),
+    allocations: allocations.filter(
+      (allocation) => allocation.approvalRoundId === round.id,
     ),
   }));
 }
@@ -493,7 +652,7 @@ export async function getExpenseApprovalInbox(
 ) {
   await requireBusinessRole(actor, businessId, ["partner"]);
 
-  return db
+  const inbox = await db
     .select({
       approvalId: expenseApprovals.id,
       approvalRoundId: expenseApprovalRounds.id,
@@ -502,6 +661,7 @@ export async function getExpenseApprovalInbox(
       description: expenses.description,
       amount: expenses.amount,
       currency: expenses.currency,
+      fundingTreatment: expenseApprovalRounds.fundingTreatment,
       revisionNumber: expenseApprovalRounds.revisionNumber,
       submittedAt: expenseApprovalRounds.submittedAt,
       submittedByUserId: expenseApprovalRounds.submittedByUserId,
@@ -529,4 +689,29 @@ export async function getExpenseApprovalInbox(
       ),
     )
     .orderBy(desc(expenseApprovalRounds.submittedAt));
+  if (inbox.length === 0) {
+    return [];
+  }
+  const allocations = await db
+    .select()
+    .from(expenseAllocations)
+    .where(
+      and(
+        eq(expenseAllocations.businessId, businessId),
+        inArray(
+          expenseAllocations.approvalRoundId,
+          inbox.map((item) => item.approvalRoundId),
+        ),
+      ),
+    )
+    .orderBy(
+      asc(expenseAllocations.expenseRevisionNumber),
+      asc(expenseAllocations.allocationOrder),
+    );
+  return inbox.map((item) => ({
+    ...item,
+    allocations: allocations.filter(
+      (allocation) => allocation.approvalRoundId === item.approvalRoundId,
+    ),
+  }));
 }

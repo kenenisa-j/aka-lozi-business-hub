@@ -1,8 +1,8 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import {
-  businessMembers,
   expensePayments,
+  expensePaymentReversals,
   expenses,
   financialAccounts,
 } from "@/db/schema";
@@ -19,11 +19,66 @@ import {
   sumMonetaryAmounts,
 } from "@/lib/finance/money";
 import {
-  calculateReimbursementSummary,
-  formatReimbursementSummary,
-} from "@/lib/finance/reimbursements";
+  assertReversalWithinRemaining,
+  derivePaymentStatus,
+  hashCanonicalRequest,
+  netPaidMinor,
+  normalizePaymentAmount,
+} from "@/lib/finance/payment-integrity";
+import {
+  postExpensePaymentInTransaction,
+  postExpensePaymentReversalInTransaction,
+  prepareExpensePaymentReversalLinesInTransaction,
+} from "@/lib/finance/expense-ledger";
+import { listExpenseReimbursementBalances } from "@/lib/finance/expense-reimbursements";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+function withoutIdempotencyDetails<
+  T extends {
+    requestHash: string | null;
+    idempotencyKey: string | null;
+  },
+>(
+  record: T,
+) {
+  const {
+    requestHash: _requestHash,
+    idempotencyKey: _idempotencyKey,
+    ...publicRecord
+  } = record;
+  return publicRecord;
+}
+
+function assertLegacyReversalConsistency(
+  payments: readonly {
+    id: string;
+    amount: string;
+    status: "completed" | "reversed";
+  }[],
+  reversals: readonly {
+    paymentId: string;
+    amount: string;
+  }[],
+) {
+  for (const payment of payments) {
+    if (payment.status !== "reversed") {
+      continue;
+    }
+    const reversedMinor = reversals
+      .filter((reversal) => reversal.paymentId === payment.id)
+      .reduce(
+        (total, reversal) =>
+          total + parseDecimalToScaledBigInt(reversal.amount, 2),
+        0n,
+      );
+    if (reversedMinor !== parseDecimalToScaledBigInt(payment.amount, 2)) {
+      throw new Error(
+        "Conflict: legacy reversed payment history is incomplete and requires reconciliation",
+      );
+    }
+  }
+}
 
 export interface CreateExpensePaymentInput {
   businessId: string;
@@ -38,18 +93,21 @@ export interface CreateExpensePaymentInput {
   idempotencyKey: string;
 }
 
-function validatePaymentAmount(amount: string): bigint {
-  const minor = parseDecimalToScaledBigInt(amount, 2);
-  if (minor <= 0n) {
-    throw new Error("Conflict: payment amount must be greater than zero");
-  }
-  return minor;
-}
-
 function isIdenticalPayment(
   existing: typeof expensePayments.$inferSelect,
   input: CreateExpensePaymentInput,
+  actorUserId: string,
+  requestHash: string,
 ) {
+  if (
+    existing.createdByUserId !== actorUserId ||
+    existing.paidByUserId !== actorUserId
+  ) {
+    return false;
+  }
+  if (existing.requestHash !== null) {
+    return existing.requestHash === requestHash;
+  }
   return (
     existing.expenseId === input.expenseId &&
     existing.financialAccountId === input.financialAccountId &&
@@ -63,38 +121,141 @@ function isIdenticalPayment(
   );
 }
 
+function canonicalPaymentRequest(
+  actor: AuthenticatedContext,
+  input: CreateExpensePaymentInput,
+) {
+  const amount = normalizePaymentAmount(input.amount);
+  const idempotencyKey = input.idempotencyKey.trim();
+  if (!idempotencyKey || idempotencyKey.length > 200) {
+    throw new Error(
+      "Conflict: idempotency key must be 1 to 200 characters",
+    );
+  }
+  const canonicalInput = {
+    ...input,
+    amount,
+    idempotencyKey,
+    externalReference: input.externalReference?.trim() || null,
+    notes: input.notes?.trim() || null,
+  };
+  const requestHash = hashCanonicalRequest({
+    operation: "expense_payment.create",
+    businessId: canonicalInput.businessId,
+    actorUserId: actor.userId,
+    expenseId: canonicalInput.expenseId,
+    financialAccountId: canonicalInput.financialAccountId,
+    paymentSource: canonicalInput.paymentSource,
+    paymentMethod: canonicalInput.paymentMethod,
+    amount: canonicalInput.amount,
+    externalReference: canonicalInput.externalReference,
+    paymentDate: canonicalInput.paymentDate,
+    notes: canonicalInput.notes,
+    idempotencyKey: canonicalInput.idempotencyKey,
+  });
+  return {
+    canonicalInput,
+    requestHash,
+    paymentMinor: parseDecimalToScaledBigInt(amount, 2),
+  };
+}
+
+async function findExistingPayment(
+  executor: Transaction,
+  input: CreateExpensePaymentInput,
+  actor: AuthenticatedContext,
+  requestHash: string,
+) {
+  const [existing] = await executor
+    .select()
+    .from(expensePayments)
+    .where(
+      and(
+        eq(expensePayments.businessId, input.businessId),
+        eq(expensePayments.idempotencyKey, input.idempotencyKey),
+      ),
+    )
+    .limit(1);
+  if (!existing) {
+    return null;
+  }
+  if (!isIdenticalPayment(existing, input, actor.userId, requestHash)) {
+    throw new Error(
+      "Conflict: idempotency key was reused by another actor or with conflicting payment data",
+    );
+  }
+  return {
+    payment: withoutIdempotencyDetails(existing),
+    idempotent: true,
+  };
+}
+
+async function loadNetPaidMinor(
+  executor: Transaction,
+  businessId: string,
+  expenseId: string,
+) {
+  const payments = await executor
+    .select({
+      id: expensePayments.id,
+      amount: expensePayments.amount,
+      status: expensePayments.status,
+    })
+    .from(expensePayments)
+    .where(
+      and(
+        eq(expensePayments.businessId, businessId),
+        eq(expensePayments.expenseId, expenseId),
+      ),
+    );
+  if (payments.length === 0) {
+    return 0n;
+  }
+  const reversals = await executor
+    .select({
+      paymentId: expensePaymentReversals.paymentId,
+      amount: expensePaymentReversals.amount,
+    })
+    .from(expensePaymentReversals)
+    .where(
+      and(
+        eq(expensePaymentReversals.businessId, businessId),
+        inArray(
+          expensePaymentReversals.paymentId,
+          payments.map((payment) => payment.id),
+        ),
+      ),
+    );
+  assertLegacyReversalConsistency(payments, reversals);
+  return netPaidMinor(payments, reversals);
+}
+
 export async function createExpensePayment(
   actor: AuthenticatedContext,
   input: CreateExpensePaymentInput,
 ) {
-  validatePaymentAmount(input.amount);
+  const {
+    canonicalInput,
+    requestHash,
+    paymentMinor,
+  } = canonicalPaymentRequest(actor, input);
 
   return db.transaction(async (tx) => {
     await requireBusinessRole(
       actor,
-      input.businessId,
+      canonicalInput.businessId,
       ["partner"],
       tx,
     );
 
-    const [existingKey] = await tx
-      .select()
-      .from(expensePayments)
-      .where(
-        and(
-          eq(expensePayments.businessId, input.businessId),
-          eq(expensePayments.idempotencyKey, input.idempotencyKey),
-        ),
-      )
-      .limit(1);
-
-    if (existingKey) {
-      if (!isIdenticalPayment(existingKey, input)) {
-        throw new Error(
-          "Conflict: idempotency key was reused with conflicting payment data",
-        );
-      }
-      return { payment: existingKey, idempotent: true };
+    const alreadyCreated = await findExistingPayment(
+      tx,
+      canonicalInput,
+      actor,
+      requestHash,
+    );
+    if (alreadyCreated) {
+      return alreadyCreated;
     }
 
     const [expense] = await tx
@@ -102,8 +263,8 @@ export async function createExpensePayment(
       .from(expenses)
       .where(
         and(
-          eq(expenses.id, input.expenseId),
-          eq(expenses.businessId, input.businessId),
+          eq(expenses.id, canonicalInput.expenseId),
+          eq(expenses.businessId, canonicalInput.businessId),
         ),
       )
       .for("update");
@@ -120,14 +281,24 @@ export async function createExpensePayment(
       throw new Error("Conflict: only ETB expenses are supported");
     }
 
-    if (input.paymentSource === "personal_funds") {
-      if (input.financialAccountId !== null) {
+    const afterExpenseLock = await findExistingPayment(
+      tx,
+      canonicalInput,
+      actor,
+      requestHash,
+    );
+    if (afterExpenseLock) {
+      return afterExpenseLock;
+    }
+
+    if (canonicalInput.paymentSource === "personal_funds") {
+      if (canonicalInput.financialAccountId !== null) {
         throw new Error(
           "Conflict: personal-funds payments cannot reference a financial account",
         );
       }
     } else {
-      if (!input.financialAccountId) {
+      if (!canonicalInput.financialAccountId) {
         throw new Error(
           "Conflict: company-account payments require a financial account",
         );
@@ -137,8 +308,8 @@ export async function createExpensePayment(
         .from(financialAccounts)
         .where(
           and(
-            eq(financialAccounts.id, input.financialAccountId),
-            eq(financialAccounts.businessId, input.businessId),
+            eq(financialAccounts.id, canonicalInput.financialAccountId),
+            eq(financialAccounts.businessId, canonicalInput.businessId),
           ),
         )
         .for("update");
@@ -156,26 +327,14 @@ export async function createExpensePayment(
       }
     }
 
-    const completedPayments = await tx
-      .select({ amount: expensePayments.amount })
-      .from(expensePayments)
-      .where(
-        and(
-          eq(expensePayments.businessId, input.businessId),
-          eq(expensePayments.expenseId, input.expenseId),
-          eq(expensePayments.status, "completed"),
-        ),
-      )
-      .for("update");
-
-    const paidMinor = sumMonetaryAmounts(
-      completedPayments.map((payment) => payment.amount),
+    const paidMinor = await loadNetPaidMinor(
+      tx,
+      canonicalInput.businessId,
+      canonicalInput.expenseId,
     );
-    const paidMinorBigInt = parseDecimalToScaledBigInt(paidMinor, 2);
     const expenseMinor = parseDecimalToScaledBigInt(expense.amount, 2);
-    const paymentMinor = parseDecimalToScaledBigInt(input.amount, 2);
 
-    if (paidMinorBigInt + paymentMinor > expenseMinor) {
+    if (paidMinor + paymentMinor > expenseMinor) {
       throw new Error(
         "Conflict: payment would exceed the approved expense amount",
       );
@@ -184,70 +343,354 @@ export async function createExpensePayment(
     const [payment] = await tx
       .insert(expensePayments)
       .values({
-        businessId: input.businessId,
-        expenseId: input.expenseId,
-        financialAccountId: input.financialAccountId,
-        paymentSource: input.paymentSource,
-        paymentMethod: input.paymentMethod,
-        amount: input.amount,
+        businessId: canonicalInput.businessId,
+        expenseId: canonicalInput.expenseId,
+        financialAccountId: canonicalInput.financialAccountId,
+        paymentSource: canonicalInput.paymentSource,
+        paymentMethod: canonicalInput.paymentMethod,
+        amount: canonicalInput.amount,
         currency: "ETB",
         paidByUserId: actor.userId,
-        externalReference: input.externalReference,
-        paymentDate: input.paymentDate,
-        notes: input.notes,
+        externalReference: canonicalInput.externalReference,
+        paymentDate: canonicalInput.paymentDate,
+        notes: canonicalInput.notes,
         status: "completed",
-        idempotencyKey: input.idempotencyKey,
+        idempotencyKey: canonicalInput.idempotencyKey,
+        requestHash,
         createdByUserId: actor.userId,
+      })
+      .onConflictDoNothing({
+        target: [expensePayments.businessId, expensePayments.idempotencyKey],
       })
       .returning();
 
-    const newPaidMinor = paidMinorBigInt + paymentMinor;
-    const derivedPaymentStatus =
-      newPaidMinor === expenseMinor
-        ? "fully_paid"
-        : "partially_paid";
-
-    await tx
-      .update(expenses)
-      .set({
-        paymentStatus: derivedPaymentStatus,
-        status: derivedPaymentStatus === "fully_paid" ? "posted" : "approved",
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(expenses.id, input.expenseId),
-          eq(expenses.businessId, input.businessId),
-          eq(expenses.status, "approved"),
-        ),
+    if (!payment) {
+      const concurrentResult = await findExistingPayment(
+        tx,
+        canonicalInput,
+        actor,
+        requestHash,
       );
+      if (concurrentResult) {
+        return concurrentResult;
+      }
+      throw new Error("Conflict: payment idempotency key could not be claimed");
+    }
+
+    await postExpensePaymentInTransaction(tx, actor, expense, payment);
+
+    const newPaidMinor = paidMinor + paymentMinor;
+    const derivedPaymentStatus = derivePaymentStatus(newPaidMinor, expenseMinor);
 
     await writeAuditLog(
       actor,
       {
-        businessId: input.businessId,
+        businessId: canonicalInput.businessId,
         action: "expense.payment_created",
         entityType: "expense_payment",
         entityId: payment.id,
         newValues: {
-          expenseId: input.expenseId,
-          amount: input.amount,
+          expenseId: canonicalInput.expenseId,
+          amount: canonicalInput.amount,
           currency: "ETB",
-          paymentSource: input.paymentSource,
-          paymentMethod: input.paymentMethod,
-          financialAccountId: input.financialAccountId,
+          paymentSource: canonicalInput.paymentSource,
+          paymentMethod: canonicalInput.paymentMethod,
+          financialAccountId: canonicalInput.financialAccountId,
         },
         metadata: {
           expenseAmount: expense.amount,
           paidTotal: formatScaledBigIntToDecimal(newPaidMinor, 2),
           paymentStatus: derivedPaymentStatus,
-          externalReference: input.externalReference,
+          externalReference: canonicalInput.externalReference,
+          requestHash,
         },
       },
       tx,
     );
 
-    return { payment, idempotent: false };
+    return {
+      payment: withoutIdempotencyDetails(payment),
+      idempotent: false,
+    };
+  });
+}
+
+export interface ReverseExpensePaymentInput {
+  businessId: string;
+  expenseId: string;
+  paymentId: string;
+  amount: string;
+  reason: string;
+  idempotencyKey: string;
+}
+
+function canonicalReversalRequest(
+  actor: AuthenticatedContext,
+  input: ReverseExpensePaymentInput,
+) {
+  const amount = normalizePaymentAmount(input.amount);
+  const idempotencyKey = input.idempotencyKey.trim();
+  if (!idempotencyKey || idempotencyKey.length > 200) {
+    throw new Error(
+      "Conflict: idempotency key must be 1 to 200 characters",
+    );
+  }
+  const reason = input.reason.trim();
+  if (!reason) {
+    throw new Error("Conflict: a reversal reason is required");
+  }
+  const canonicalInput = { ...input, amount, reason, idempotencyKey };
+  const requestHash = hashCanonicalRequest({
+    operation: "expense_payment.reverse",
+    businessId: canonicalInput.businessId,
+    actorUserId: actor.userId,
+    expenseId: canonicalInput.expenseId,
+    paymentId: canonicalInput.paymentId,
+    amount: canonicalInput.amount,
+    reason: canonicalInput.reason,
+    idempotencyKey: canonicalInput.idempotencyKey,
+  });
+  return { canonicalInput, requestHash };
+}
+
+function isIdenticalReversal(
+  existing: typeof expensePaymentReversals.$inferSelect,
+  input: ReverseExpensePaymentInput,
+  actorUserId: string,
+  requestHash: string,
+) {
+  return (
+    existing.reversedByUserId === actorUserId &&
+    existing.requestHash === requestHash &&
+    existing.paymentId === input.paymentId &&
+    existing.expenseId === input.expenseId &&
+    parseDecimalToScaledBigInt(existing.amount, 2) ===
+      parseDecimalToScaledBigInt(input.amount, 2) &&
+    existing.reason === input.reason
+  );
+}
+
+async function findExistingReversal(
+  executor: Transaction,
+  input: ReverseExpensePaymentInput,
+  actor: AuthenticatedContext,
+  requestHash: string,
+) {
+  const [existing] = await executor
+    .select()
+    .from(expensePaymentReversals)
+    .where(
+      and(
+        eq(expensePaymentReversals.businessId, input.businessId),
+        eq(expensePaymentReversals.idempotencyKey, input.idempotencyKey),
+      ),
+    )
+    .limit(1);
+  if (!existing) {
+    return null;
+  }
+  if (!isIdenticalReversal(existing, input, actor.userId, requestHash)) {
+    throw new Error(
+      "Conflict: idempotency key was reused by another actor or with conflicting reversal data",
+    );
+  }
+  return {
+    reversal: withoutIdempotencyDetails(existing),
+    idempotent: true,
+  };
+}
+
+export async function reverseExpensePayment(
+  actor: AuthenticatedContext,
+  input: ReverseExpensePaymentInput,
+) {
+  const { canonicalInput, requestHash } = canonicalReversalRequest(actor, input);
+
+  return db.transaction(async (tx) => {
+    await requireBusinessRole(actor, canonicalInput.businessId, ["partner"], tx);
+
+    const existing = await findExistingReversal(
+      tx,
+      canonicalInput,
+      actor,
+      requestHash,
+    );
+    if (existing) {
+      return existing;
+    }
+
+    const [expense] = await tx
+      .select()
+      .from(expenses)
+      .where(
+        and(
+          eq(expenses.id, canonicalInput.expenseId),
+          eq(expenses.businessId, canonicalInput.businessId),
+        ),
+      )
+      .for("update");
+    if (!expense) {
+      throw new Error("Not found: expense not found");
+    }
+    if (!["approved", "posted", "voided"].includes(expense.status)) {
+      throw new Error(
+        "Conflict: payment reversals require an approved or historical expense",
+      );
+    }
+
+    const afterExpenseLock = await findExistingReversal(
+      tx,
+      canonicalInput,
+      actor,
+      requestHash,
+    );
+    if (afterExpenseLock) {
+      return afterExpenseLock;
+    }
+
+    const [payment] = await tx
+      .select()
+      .from(expensePayments)
+      .where(
+        and(
+          eq(expensePayments.id, canonicalInput.paymentId),
+          eq(expensePayments.businessId, canonicalInput.businessId),
+          eq(expensePayments.expenseId, canonicalInput.expenseId),
+        ),
+      )
+      .for("update");
+    if (!payment) {
+      throw new Error("Not found: payment not found");
+    }
+
+    const priorReversals = await tx
+      .select({
+        paymentId: expensePaymentReversals.paymentId,
+        amount: expensePaymentReversals.amount,
+      })
+      .from(expensePaymentReversals)
+      .where(
+        and(
+          eq(expensePaymentReversals.businessId, canonicalInput.businessId),
+          eq(expensePaymentReversals.paymentId, payment.id),
+        ),
+      );
+    assertLegacyReversalConsistency([payment], priorReversals);
+    const alreadyReversed = sumMonetaryAmounts(
+      priorReversals.map((reversal) => reversal.amount),
+    );
+    assertReversalWithinRemaining(
+      payment.amount,
+      alreadyReversed,
+      canonicalInput.amount,
+    );
+
+    await prepareExpensePaymentReversalLinesInTransaction(
+      tx,
+      payment,
+      alreadyReversed,
+      canonicalInput.amount,
+    );
+
+    const [reversal] = await tx
+      .insert(expensePaymentReversals)
+      .values({
+        businessId: canonicalInput.businessId,
+        paymentId: canonicalInput.paymentId,
+        expenseId: canonicalInput.expenseId,
+        amount: canonicalInput.amount,
+        reason: canonicalInput.reason,
+        idempotencyKey: canonicalInput.idempotencyKey,
+        requestHash,
+        reversedByUserId: actor.userId,
+      })
+      .onConflictDoNothing({
+        target: [
+          expensePaymentReversals.businessId,
+          expensePaymentReversals.idempotencyKey,
+        ],
+      })
+      .returning();
+
+    if (!reversal) {
+      const concurrentResult = await findExistingReversal(
+        tx,
+        canonicalInput,
+        actor,
+        requestHash,
+      );
+      if (concurrentResult) {
+        return concurrentResult;
+      }
+      throw new Error("Conflict: reversal idempotency key could not be claimed");
+    }
+
+    await postExpensePaymentReversalInTransaction(
+      tx,
+      actor,
+      payment,
+      reversal,
+      alreadyReversed,
+    );
+
+    const expenseNetPaidMinor = await loadNetPaidMinor(
+      tx,
+      canonicalInput.businessId,
+      canonicalInput.expenseId,
+    );
+    const expenseMinor = parseDecimalToScaledBigInt(expense.amount, 2);
+    const paymentReversedMinor =
+      parseDecimalToScaledBigInt(alreadyReversed, 2) +
+      parseDecimalToScaledBigInt(canonicalInput.amount, 2);
+
+    await writeAuditLog(
+      actor,
+      {
+        businessId: canonicalInput.businessId,
+        action: "expense.payment_reversed",
+        entityType: "expense_payment_reversal",
+        entityId: reversal.id,
+        newValues: {
+          paymentId: payment.id,
+          expenseId: canonicalInput.expenseId,
+          amount: canonicalInput.amount,
+          reason: canonicalInput.reason,
+          reversedByUserId: actor.userId,
+        },
+        metadata: {
+          originalPaymentAmount: payment.amount,
+          cumulativeReversedAmount: formatScaledBigIntToDecimal(
+            paymentReversedMinor,
+            2,
+          ),
+          remainingReversibleAmount: formatScaledBigIntToDecimal(
+            parseDecimalToScaledBigInt(payment.amount, 2) -
+              paymentReversedMinor,
+            2,
+          ),
+          expenseNetPaidAmount: formatScaledBigIntToDecimal(
+            expenseNetPaidMinor,
+            2,
+          ),
+          paymentStatus: derivePaymentStatus(
+            expenseNetPaidMinor,
+            expenseMinor,
+          ),
+          requestHash,
+        },
+      },
+      tx,
+    );
+
+    return {
+      reversal: withoutIdempotencyDetails(reversal),
+      idempotent: false,
+      expenseNetPaidAmount: formatScaledBigIntToDecimal(
+        expenseNetPaidMinor,
+        2,
+      ),
+      paymentStatus: derivePaymentStatus(expenseNetPaidMinor, expenseMinor),
+    };
   });
 }
 
@@ -273,7 +716,7 @@ export async function listExpensePayments(
     throw new Error("Not found: expense not found");
   }
 
-  return db
+  const payments = await db
     .select()
     .from(expensePayments)
     .where(
@@ -283,98 +726,94 @@ export async function listExpensePayments(
       ),
     )
     .orderBy(desc(expensePayments.paymentDate), desc(expensePayments.createdAt));
+  if (payments.length === 0) {
+    return [];
+  }
+  const reversals = await db
+    .select()
+    .from(expensePaymentReversals)
+    .where(
+      and(
+        eq(expensePaymentReversals.businessId, businessId),
+        inArray(
+          expensePaymentReversals.paymentId,
+          payments.map((payment) => payment.id),
+        ),
+      ),
+    )
+    .orderBy(desc(expensePaymentReversals.reversedAt));
+  assertLegacyReversalConsistency(payments, reversals);
+  return payments.map((payment) => {
+    const paymentReversals = reversals.filter(
+      (reversal) => reversal.paymentId === payment.id,
+    );
+    const reversedMinor = paymentReversals.reduce(
+      (total, reversal) =>
+        total + parseDecimalToScaledBigInt(reversal.amount, 2),
+      0n,
+    );
+    const amountMinor = parseDecimalToScaledBigInt(payment.amount, 2);
+    const remainingMinor = amountMinor - reversedMinor;
+    if (remainingMinor < 0n) {
+      throw new Error(
+        "Conflict: payment reversals exceed the original payment amount",
+      );
+    }
+    return {
+      ...withoutIdempotencyDetails(payment),
+      status: remainingMinor === 0n ? "reversed" : "completed",
+      reversedAmount: formatScaledBigIntToDecimal(reversedMinor, 2),
+      netAmount: formatScaledBigIntToDecimal(remainingMinor, 2),
+      reversalStatus:
+        reversedMinor === 0n
+          ? "not_reversed"
+          : remainingMinor === 0n
+            ? "fully_reversed"
+            : "partially_reversed",
+      reversals: paymentReversals.map(withoutIdempotencyDetails),
+    };
+  });
+}
+
+export async function listExpensePaymentReversals(
+  actor: AuthenticatedContext,
+  businessId: string,
+  expenseId: string,
+  paymentId: string,
+) {
+  await requireBusinessPermission(actor, businessId, "expenses.view");
+  const [payment] = await db
+    .select({ id: expensePayments.id })
+    .from(expensePayments)
+    .where(
+      and(
+        eq(expensePayments.id, paymentId),
+        eq(expensePayments.businessId, businessId),
+        eq(expensePayments.expenseId, expenseId),
+      ),
+    )
+    .limit(1);
+  if (!payment) {
+    throw new Error("Not found: payment not found");
+  }
+  const reversals = await db
+    .select()
+    .from(expensePaymentReversals)
+    .where(
+      and(
+        eq(expensePaymentReversals.businessId, businessId),
+        eq(expensePaymentReversals.paymentId, paymentId),
+      ),
+    )
+    .orderBy(desc(expensePaymentReversals.reversedAt));
+  return reversals.map(withoutIdempotencyDetails);
 }
 
 export async function listReimbursements(
   actor: AuthenticatedContext,
   businessId: string,
 ) {
-  await requireBusinessPermission(actor, businessId, "expenses.view");
-
-  const founders = await db
-    .select({
-      userId: businessMembers.userId,
-      ownershipShares: businessMembers.ownershipShares,
-    })
-    .from(businessMembers)
-    .where(
-      and(
-        eq(businessMembers.businessId, businessId),
-        eq(businessMembers.status, "active"),
-        eq(businessMembers.role, "partner"),
-      ),
-    )
-    .orderBy(businessMembers.userId);
-
-  if (
-    founders.length !== 3 ||
-    founders.some((founder) => founder.ownershipShares !== 1)
-  ) {
-    throw new Error(
-      "Conflict: exactly three active one-share partners are required",
-    );
-  }
-
-  const paidExpenses = await db
-    .select({
-      id: expenses.id,
-      amount: expenses.amount,
-      status: expenses.status,
-      paymentStatus: expenses.paymentStatus,
-    })
-    .from(expenses)
-    .where(
-      and(
-        eq(expenses.businessId, businessId),
-        sql`${expenses.status} IN ('approved', 'posted')`,
-      ),
-    )
-    .orderBy(desc(expenses.updatedAt));
-
-  const summaries = [];
-  for (const expense of paidExpenses) {
-    const personalPayments = await db
-      .select({
-        paidByUserId: expensePayments.paidByUserId,
-        amount: expensePayments.amount,
-      })
-      .from(expensePayments)
-      .where(
-        and(
-          eq(expensePayments.businessId, businessId),
-          eq(expensePayments.expenseId, expense.id),
-          eq(expensePayments.paymentSource, "personal_funds"),
-          eq(expensePayments.status, "completed"),
-        ),
-      );
-
-    const paidMap = new Map<string, string>();
-    for (const founder of founders) {
-      paidMap.set(
-        founder.userId,
-        sumMonetaryAmounts(
-          personalPayments
-            .filter((payment) => payment.paidByUserId === founder.userId)
-            .map((payment) => payment.amount),
-        ),
-      );
-    }
-
-    summaries.push({
-      expenseId: expense.id,
-      expenseStatus: expense.status,
-      paymentStatus: expense.paymentStatus,
-      ...formatReimbursementSummary(
-        calculateReimbursementSummary(
-          expense.amount,
-          founders.map((founder) => founder.userId),
-          paidMap,
-        ),
-      ),
-    });
-  }
-
-  return summaries;
+  return listExpenseReimbursementBalances(actor, businessId);
 }
 
 export async function listFinancialAccountTransactions(
@@ -398,7 +837,7 @@ export async function listFinancialAccountTransactions(
     throw new Error("Not found: financial account not found");
   }
 
-  return db
+  const payments = await db
     .select()
     .from(expensePayments)
     .where(
@@ -408,4 +847,44 @@ export async function listFinancialAccountTransactions(
       ),
     )
     .orderBy(desc(expensePayments.paymentDate), desc(expensePayments.createdAt));
+  if (payments.length === 0) {
+    return [];
+  }
+  const reversals = await db
+    .select()
+    .from(expensePaymentReversals)
+    .where(
+      and(
+        eq(expensePaymentReversals.businessId, businessId),
+        inArray(
+          expensePaymentReversals.paymentId,
+          payments.map((payment) => payment.id),
+        ),
+      ),
+    );
+  assertLegacyReversalConsistency(payments, reversals);
+  return payments.map((payment) => {
+    const paymentReversals = reversals.filter(
+      (reversal) => reversal.paymentId === payment.id,
+    );
+    const reversedMinor = paymentReversals.reduce(
+      (total, reversal) =>
+        total + parseDecimalToScaledBigInt(reversal.amount, 2),
+      0n,
+    );
+    const remainingMinor =
+      parseDecimalToScaledBigInt(payment.amount, 2) - reversedMinor;
+    if (remainingMinor < 0n) {
+      throw new Error(
+        "Conflict: payment reversals exceed the original payment amount",
+      );
+    }
+    return {
+      ...withoutIdempotencyDetails(payment),
+      status: remainingMinor === 0n ? "reversed" : "completed",
+      reversedAmount: formatScaledBigIntToDecimal(reversedMinor, 2),
+      netAmount: formatScaledBigIntToDecimal(remainingMinor, 2),
+      reversals: paymentReversals.map(withoutIdempotencyDetails),
+    };
+  });
 }
