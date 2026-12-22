@@ -4,6 +4,11 @@
   "scripts": {
     "dev:api": "npm --prefix apps/api run dev",
     "build:api": "npm --prefix apps/api run build",
-    "install:api": "npm --prefix apps/api install"
+    "install:api": "npm --prefix apps/api install",
+    "start:mobile": "npm --prefix apps/mobile run start",
+    "android:mobile": "npm --prefix apps/mobile run android",
+    "install:mobile": "npm --prefix apps/mobile install",
+    "typecheck:mobile": "npm --prefix apps/mobile run typecheck",
+    "lint:mobile": "npm --prefix apps/mobile run lint"
   }
 }
