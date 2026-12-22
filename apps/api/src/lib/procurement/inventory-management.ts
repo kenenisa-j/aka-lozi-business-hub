@@ -178,7 +178,7 @@ async function lockInventoryItem(
   return item;
 }
 
-async function computeItemStockSummary(
+export async function computeItemStockSummary(
   tx: Transaction,
   businessId: string,
   itemId: string,

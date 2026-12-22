@@ -27,6 +27,12 @@ export const SYSTEM_CHART_OF_ACCOUNTS: readonly {
     systemKey: "mobile_money",
   },
   {
+    accountCode: "1050",
+    name: "Sales cash held by operators",
+    accountType: "asset",
+    systemKey: "operator_cash_held",
+  },
+  {
     accountCode: "1090",
     name: "Other financial assets",
     accountType: "asset",
@@ -139,6 +145,12 @@ export const SYSTEM_CHART_OF_ACCOUNTS: readonly {
     name: "Founder salaries",
     accountType: "expense",
     systemKey: "founder_salary_expense",
+  },
+  {
+    accountCode: "5300",
+    name: "Cash over and short",
+    accountType: "expense",
+    systemKey: "cash_over_short",
   },
 ];
 

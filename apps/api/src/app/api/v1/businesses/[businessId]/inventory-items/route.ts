@@ -11,16 +11,7 @@ const itemSchema = z
   .object({
     itemCode: z.string().trim().min(1).max(80),
     name: z.string().trim().min(1).max(300),
-    category: z.enum([
-      "peanuts",
-      "packaging_materials",
-      "jars_and_lids",
-      "labels",
-      "other_raw_materials",
-      "production_equipment",
-      "maintenance_materials",
-      "other_business_supplies",
-    ]),
+    category: z.string().trim().min(1).max(60),
     baseUnit: z.string().trim().min(1).max(32),
   })
   .strict();

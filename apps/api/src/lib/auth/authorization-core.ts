@@ -2,7 +2,12 @@ import { and, eq } from "drizzle-orm";
 import { businessMembers, rolePermissions } from "../../db/schema.ts";
 import type { db } from "@/db";
 
-export type MemberRole = "partner" | "manager" | "accountant" | "staff";
+export type MemberRole =
+  | "partner"
+  | "manager"
+  | "accountant"
+  | "staff"
+  | "sales_operator";
 export type DbExecutor = Pick<typeof db, "select" | "insert">;
 
 export interface AuthenticatedContext {
@@ -18,10 +23,20 @@ export interface ActiveMembership {
   ownershipShares: number;
 }
 
+/**
+ * Sales operators may only use the endpoints that say so explicitly
+ * (`allowSalesOperator: true`). Everything else, including every founder-side
+ * endpoint that exists today or is added later, refuses them by default.
+ */
+export interface MemberAccessOptions {
+  allowSalesOperator?: boolean;
+}
+
 export async function requireActiveMember(
   actor: AuthenticatedContext,
   businessId: string,
   executor: DbExecutor,
+  options: MemberAccessOptions = {},
 ): Promise<ActiveMembership> {
   const rows = await executor
     .select({
@@ -45,7 +60,11 @@ export async function requireActiveMember(
     throw new Error("Forbidden: active business membership required");
   }
 
-  return rows[0];
+  const membership = rows[0];
+  if (membership.role === "sales_operator" && !options.allowSalesOperator) {
+    throw new Error("Forbidden: not available for your role");
+  }
+  return membership;
 }
 
 export async function requireBusinessRole(
@@ -54,7 +73,9 @@ export async function requireBusinessRole(
   allowedRoles: readonly MemberRole[],
   executor: DbExecutor,
 ): Promise<ActiveMembership> {
-  const membership = await requireActiveMember(actor, businessId, executor);
+  const membership = await requireActiveMember(actor, businessId, executor, {
+    allowSalesOperator: allowedRoles.includes("sales_operator"),
+  });
   if (!allowedRoles.includes(membership.role)) {
     throw new Error("Forbidden: insufficient role");
   }
@@ -66,8 +87,9 @@ export async function requireBusinessPermission(
   businessId: string,
   permissionKey: string,
   executor: DbExecutor,
+  options: MemberAccessOptions = {},
 ): Promise<ActiveMembership> {
-  const membership = await requireActiveMember(actor, businessId, executor);
+  const membership = await requireActiveMember(actor, businessId, executor, options);
   const perms = await executor
     .select({ permissionKey: rolePermissions.permissionKey })
     .from(rolePermissions)

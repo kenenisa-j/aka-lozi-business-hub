@@ -5,6 +5,7 @@ import {
   text,
   timestamp,
   integer,
+  bigint,
   numeric,
   boolean,
   date,
@@ -16,6 +17,7 @@ import {
   index,
   check,
   foreignKey,
+  customType,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -33,6 +35,7 @@ export const memberRoleEnum = pgEnum("member_role", [
   "manager",
   "accountant",
   "staff",
+  "sales_operator",
 ]);
 
 export const memberStatusEnum = pgEnum("member_status", [
@@ -1754,7 +1757,7 @@ export const inventoryItems = pgTable(
     itemCode: text("item_code").notNull(),
     name: text("name").notNull(),
     description: text("description"),
-    category: procurementCategoryEnum("category").notNull(),
+    category: text("category").notNull(),
     baseUnit: text("base_unit").notNull(),
     isStockTracked: boolean("is_stock_tracked").default(true).notNull(),
     isActive: boolean("is_active").default(true).notNull(),
@@ -1797,7 +1800,7 @@ export const purchaseOrders = pgTable(
     businessId: uuid("business_id")
       .references(() => businesses.id, { onDelete: "restrict" })
       .notNull(),
-    supplierId: uuid("supplier_id").notNull(),
+    supplierId: uuid("supplier_id"),
     orderNumber: text("order_number").notNull(),
     status: purchaseOrderStatusEnum("status")
       .default("pending_approval")
@@ -1876,7 +1879,7 @@ export const purchaseOrderItems = pgTable(
       .notNull(),
     purchaseOrderId: uuid("purchase_order_id").notNull(),
     lineNumber: integer("line_number").notNull(),
-    category: procurementCategoryEnum("category").notNull(),
+    category: text("category").notNull(),
     inventoryItemId: uuid("inventory_item_id"),
     ledgerAccountId: uuid("ledger_account_id").notNull(),
     description: text("description").notNull(),
@@ -2576,5 +2579,734 @@ export const supplierPaymentReversals = pgTable(
       "supplier_payment_reversals_idempotency_check",
       sql`length(${table.idempotencyKey}) BETWEEN 1 AND 200 AND ${table.requestHash} ~ '^[0-9a-f]{64}$'`,
     ),
+  ],
+);
+
+// --------------------------------------------------
+// Expense receipts (photos of paper receipts attached to an expense)
+// --------------------------------------------------
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+});
+
+export const expenseAttachments = pgTable(
+  "expense_attachments",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    expenseId: uuid("expense_id").notNull(),
+    /** Chosen by the phone; makes a repeated upload (after a lost reply) safe. */
+    clientUploadId: uuid("client_upload_id").notNull(),
+    fileName: text("file_name").notNull(),
+    contentType: text("content_type").notNull(),
+    fileSizeBytes: integer("file_size_bytes").notNull(),
+    sha256: text("sha256").notNull(),
+    data: bytea("data").notNull(),
+    uploadedByUserId: uuid("uploaded_by_user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("expense_attachments_business_client_upload_idx").on(
+      table.businessId,
+      table.clientUploadId,
+    ),
+    index("expense_attachments_expense_idx").on(table.businessId, table.expenseId),
+    foreignKey({
+      columns: [table.expenseId, table.businessId],
+      foreignColumns: [expenses.id, expenses.businessId],
+      name: "expense_attachments_expense_business_fk",
+    }).onDelete("restrict"),
+    check(
+      "expense_attachments_content_type_check",
+      sql`${table.contentType} IN ('image/jpeg', 'image/png', 'image/webp')`,
+    ),
+    check(
+      "expense_attachments_size_check",
+      sql`${table.fileSizeBytes} > 0 AND ${table.fileSizeBytes} <= 1310720 AND octet_length(${table.data}) = ${table.fileSizeBytes}`,
+    ),
+    check(
+      "expense_attachments_sha256_check",
+      sql`${table.sha256} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check(
+      "expense_attachments_file_name_check",
+      sql`length(btrim(${table.fileName})) BETWEEN 1 AND 200`,
+    ),
+  ],
+);
+
+// --------------------------------------------------
+// Communication: conversations, messages, announcements, notifications
+// --------------------------------------------------
+
+export const conversations = pgTable(
+  "conversations",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    kind: text("kind").notNull(),
+    title: text("title"),
+    createdByUserId: uuid("created_by_user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("conversations_id_business_idx").on(table.id, table.businessId),
+    index("conversations_business_activity_idx").on(table.businessId, table.lastMessageAt),
+    check("conversations_kind_check", sql`${table.kind} IN ('direct', 'group')`),
+    check(
+      "conversations_title_check",
+      sql`${table.title} IS NULL OR length(btrim(${table.title})) BETWEEN 1 AND 120`,
+    ),
+  ],
+);
+
+export const conversationParticipants = pgTable(
+  "conversation_participants",
+  {
+    conversationId: uuid("conversation_id").notNull(),
+    businessId: uuid("business_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).defaultNow().notNull(),
+    lastReadAt: timestamp("last_read_at", { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.conversationId, table.userId] }),
+    index("conversation_participants_user_idx").on(table.businessId, table.userId),
+    foreignKey({
+      columns: [table.conversationId, table.businessId],
+      foreignColumns: [conversations.id, conversations.businessId],
+      name: "conversation_participants_conversation_fk",
+    }).onDelete("restrict"),
+  ],
+);
+
+export const messages = pgTable(
+  "messages",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    senderUserId: uuid("sender_user_id").notNull(),
+    body: text("body").notNull(),
+    /** Chosen by the phone; a resend after a lost reply returns the original. */
+    clientMessageId: uuid("client_message_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("messages_business_client_message_idx").on(table.businessId, table.clientMessageId),
+    index("messages_conversation_created_idx").on(table.conversationId, table.createdAt),
+    foreignKey({
+      columns: [table.conversationId, table.businessId],
+      foreignColumns: [conversations.id, conversations.businessId],
+      name: "messages_conversation_fk",
+    }).onDelete("restrict"),
+    check("messages_body_check", sql`length(btrim(${table.body})) BETWEEN 1 AND 4000`),
+  ],
+);
+
+export const announcements = pgTable(
+  "announcements",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    priority: text("priority").default("normal").notNull(),
+    authorUserId: uuid("author_user_id").notNull(),
+    clientRequestId: uuid("client_request_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("announcements_id_business_idx").on(table.id, table.businessId),
+    uniqueIndex("announcements_business_client_request_idx").on(
+      table.businessId,
+      table.clientRequestId,
+    ),
+    index("announcements_business_created_idx").on(table.businessId, table.createdAt),
+    check("announcements_priority_check", sql`${table.priority} IN ('normal', 'important', 'urgent')`),
+    check("announcements_title_check", sql`length(btrim(${table.title})) BETWEEN 1 AND 200`),
+    check("announcements_body_check", sql`length(btrim(${table.body})) BETWEEN 1 AND 10000`),
+  ],
+);
+
+export const announcementReads = pgTable(
+  "announcement_reads",
+  {
+    announcementId: uuid("announcement_id").notNull(),
+    businessId: uuid("business_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.announcementId, table.userId] }),
+    foreignKey({
+      columns: [table.announcementId, table.businessId],
+      foreignColumns: [announcements.id, announcements.businessId],
+      name: "announcement_reads_announcement_fk",
+    }).onDelete("restrict"),
+  ],
+);
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    recipientUserId: uuid("recipient_user_id").notNull(),
+    kind: text("kind").notNull(),
+    title: text("title").notNull(),
+    body: text("body"),
+    linkType: text("link_type"),
+    linkId: uuid("link_id"),
+    dedupeKey: text("dedupe_key"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("notifications_recipient_idx").on(table.businessId, table.recipientUserId, table.createdAt),
+    check("notifications_kind_check", sql`${table.kind} IN ('announcement', 'system')`),
+  ],
+);
+
+// Item categories each business manages (starts with the original eight).
+export const itemCategories = pgTable(
+  "item_categories",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    key: text("key").notNull(),
+    name: text("name").notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    createdByUserId: uuid("created_by_user_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("item_categories_business_key_idx").on(table.businessId, table.key),
+    uniqueIndex("item_categories_business_name_idx").on(
+      table.businessId,
+      sql`lower(btrim(${table.name}))`,
+    ),
+    check("item_categories_key_check", sql`length(${table.key}) BETWEEN 1 AND 60`),
+    check("item_categories_name_check", sql`length(btrim(${table.name})) BETWEEN 1 AND 60`),
+  ],
+);
+
+// --------------------------------------------------
+// SALES OPERATOR — PHASE 1 (products, prices, invitations)
+// --------------------------------------------------
+
+/** A finished product the business sells (one row per size), linked to its inventory item. */
+export const sellableProducts = pgTable(
+  "sellable_products",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    inventoryItemId: uuid("inventory_item_id")
+      .references(() => inventoryItems.id, { onDelete: "restrict" })
+      .notNull(),
+    name: text("name").notNull(),
+    sizeLabel: text("size_label").notNull(),
+    unitLabel: text("unit_label").default("jar").notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    createdByUserId: uuid("created_by_user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("sellable_products_item_idx").on(table.inventoryItemId),
+    uniqueIndex("sellable_products_name_size_idx").on(
+      table.businessId,
+      sql`lower(btrim(${table.name}))`,
+      sql`lower(btrim(${table.sizeLabel}))`,
+    ),
+    check("sellable_products_name_check", sql`length(btrim(${table.name})) BETWEEN 1 AND 120`),
+    check("sellable_products_size_check", sql`length(btrim(${table.sizeLabel})) BETWEEN 1 AND 40`),
+  ],
+);
+
+/** Append-only price history. The current price is the latest row already in effect. */
+export const productPrices = pgTable(
+  "product_prices",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    productId: uuid("product_id")
+      .references(() => sellableProducts.id, { onDelete: "restrict" })
+      .notNull(),
+    price: numeric("price", { precision: 18, scale: 2 }).notNull(),
+    currency: text("currency").default("ETB").notNull(),
+    effectiveFrom: timestamp("effective_from", { withTimezone: true }).defaultNow().notNull(),
+    createdByUserId: uuid("created_by_user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("product_prices_product_idx").on(table.productId, table.effectiveFrom),
+    check("product_prices_price_check", sql`${table.price} > 0`),
+  ],
+);
+
+/** Single-use invitation codes. Only a hash of the code is stored. */
+export const operatorInvites = pgTable(
+  "operator_invites",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    role: text("role").default("sales_operator").notNull(),
+    label: text("label"),
+    codeHash: text("code_hash").notNull(),
+    codeHint: text("code_hint").notNull(),
+    createdByUserId: uuid("created_by_user_id").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    acceptedByUserId: uuid("accepted_by_user_id"),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("operator_invites_code_hash_idx").on(table.codeHash),
+    index("operator_invites_business_idx").on(table.businessId, table.createdAt),
+    check("operator_invites_role_check", sql`${table.role} = 'sales_operator'`),
+  ],
+);
+
+/** A confirmed sale. Never edited or deleted; corrections are voids with their own entries. */
+export const sales = pgTable(
+  "sales",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    saleNumber: bigint("sale_number", { mode: "number" }).generatedAlwaysAsIdentity().notNull(),
+    clientSaleId: uuid("client_sale_id").notNull(),
+    requestHash: text("request_hash").notNull(),
+    operatorUserId: uuid("operator_user_id").notNull(),
+    paymentMethod: text("payment_method").notNull(),
+    totalAmount: numeric("total_amount", { precision: 18, scale: 2 }).notNull(),
+    status: text("status").default("confirmed").notNull(),
+    soldAt: timestamp("sold_at", { withTimezone: true }).notNull(),
+    recordedAt: timestamp("recorded_at", { withTimezone: true }).defaultNow().notNull(),
+    journalEntryId: uuid("journal_entry_id").notNull(),
+    cogsStatus: text("cogs_status").notNull(),
+    cogsAmount: numeric("cogs_amount", { precision: 18, scale: 2 }),
+    cogsJournalEntryId: uuid("cogs_journal_entry_id"),
+    cogsPostedAt: timestamp("cogs_posted_at", { withTimezone: true }),
+    voidedAt: timestamp("voided_at", { withTimezone: true }),
+    voidedByUserId: uuid("voided_by_user_id"),
+    voidReason: text("void_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("sales_id_business_idx").on(table.id, table.businessId),
+    uniqueIndex("sales_business_client_sale_idx").on(table.businessId, table.clientSaleId),
+    uniqueIndex("sales_business_number_idx").on(table.businessId, table.saleNumber),
+    uniqueIndex("sales_journal_entry_idx").on(table.journalEntryId),
+    index("sales_operator_date_idx").on(table.businessId, table.operatorUserId, table.soldAt),
+  ],
+);
+
+/** What was sold in a sale. Price and product name are copied at the moment of sale. */
+export const saleLines = pgTable(
+  "sale_lines",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    saleId: uuid("sale_id").notNull(),
+    productId: uuid("product_id")
+      .references(() => sellableProducts.id, { onDelete: "restrict" })
+      .notNull(),
+    inventoryItemId: uuid("inventory_item_id")
+      .references(() => inventoryItems.id, { onDelete: "restrict" })
+      .notNull(),
+    productName: text("product_name").notNull(),
+    sizeLabel: text("size_label").notNull(),
+    quantity: numeric("quantity", { precision: 14, scale: 3 }).notNull(),
+    unitPrice: numeric("unit_price", { precision: 18, scale: 2 }).notNull(),
+    lineTotal: numeric("line_total", { precision: 18, scale: 2 }).notNull(),
+    inventoryMovementId: uuid("inventory_movement_id")
+      .references(() => inventoryStockMovements.id, { onDelete: "restrict" })
+      .notNull(),
+    unitCost: numeric("unit_cost", { precision: 18, scale: 4 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("sale_lines_sale_idx").on(table.businessId, table.saleId),
+    uniqueIndex("sale_lines_movement_idx").on(table.inventoryMovementId),
+  ],
+);
+
+/** One production run. Draft until completed; completed batches are never edited or deleted. */
+export const productionBatches = pgTable(
+  "production_batches",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    batchNumber: bigint("batch_number", { mode: "number" }).generatedAlwaysAsIdentity().notNull(),
+    clientBatchId: uuid("client_batch_id").notNull(),
+    contentHash: text("content_hash").notNull(),
+    productName: text("product_name").notNull(),
+    productionDate: date("production_date").notNull(),
+    notes: text("notes"),
+    responsibleName: text("responsible_name").notNull(),
+    status: text("status").default("draft").notNull(),
+    costStatus: text("cost_status"),
+    materialCost: numeric("material_cost", { precision: 18, scale: 2 }),
+    lossJournalEntryId: uuid("loss_journal_entry_id"),
+    createdByUserId: uuid("created_by_user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    completedByUserId: uuid("completed_by_user_id"),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    reversedByUserId: uuid("reversed_by_user_id"),
+    reversedAt: timestamp("reversed_at", { withTimezone: true }),
+    reversalReason: text("reversal_reason"),
+    reversalJournalEntryId: uuid("reversal_journal_entry_id"),
+  },
+  (table) => [
+    uniqueIndex("production_batches_id_business_idx").on(table.id, table.businessId),
+    uniqueIndex("production_batches_client_idx").on(table.businessId, table.clientBatchId),
+    uniqueIndex("production_batches_number_idx").on(table.businessId, table.batchNumber),
+  ],
+);
+
+export const productionMaterials = pgTable(
+  "production_materials",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    batchId: uuid("batch_id").notNull(),
+    inventoryItemId: uuid("inventory_item_id")
+      .references(() => inventoryItems.id, { onDelete: "restrict" })
+      .notNull(),
+    itemName: text("item_name").notNull(),
+    quantity: numeric("quantity", { precision: 14, scale: 3 }).notNull(),
+    unit: text("unit").notNull(),
+    movementId: uuid("movement_id"),
+    totalCost: numeric("total_cost", { precision: 18, scale: 2 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("production_materials_item_idx").on(table.batchId, table.inventoryItemId)],
+);
+
+export const productionOutputs = pgTable(
+  "production_outputs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    batchId: uuid("batch_id").notNull(),
+    productId: uuid("product_id")
+      .references(() => sellableProducts.id, { onDelete: "restrict" })
+      .notNull(),
+    inventoryItemId: uuid("inventory_item_id")
+      .references(() => inventoryItems.id, { onDelete: "restrict" })
+      .notNull(),
+    productName: text("product_name").notNull(),
+    sizeLabel: text("size_label").notNull(),
+    containers: numeric("containers", { precision: 14, scale: 3 }).notNull(),
+    totalWeightKg: numeric("total_weight_kg", { precision: 14, scale: 3 }).notNull(),
+    notes: text("notes"),
+    movementId: uuid("movement_id"),
+    totalCost: numeric("total_cost", { precision: 18, scale: 2 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("production_outputs_product_idx").on(table.batchId, table.productId)],
+);
+
+export const productionLosses = pgTable(
+  "production_losses",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    batchId: uuid("batch_id").notNull(),
+    lossType: text("loss_type").notNull(),
+    inventoryItemId: uuid("inventory_item_id").references(() => inventoryItems.id, { onDelete: "restrict" }),
+    label: text("label").notNull(),
+    quantity: numeric("quantity", { precision: 14, scale: 3 }).notNull(),
+    unit: text("unit").notNull(),
+    reason: text("reason").notNull(),
+    notes: text("notes"),
+    movementId: uuid("movement_id"),
+    totalCost: numeric("total_cost", { precision: 18, scale: 2 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("production_losses_batch_idx").on(table.batchId)],
+);
+
+// --------------------------------------------------
+// STOCK REQUESTS (Module 4)
+// --------------------------------------------------
+
+export const stockRequests = pgTable(
+  "stock_requests",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    requestNumber: bigint("request_number", { mode: "number" }).generatedAlwaysAsIdentity().notNull(),
+    clientRequestId: uuid("client_request_id").notNull(),
+    contentHash: text("content_hash").notNull(),
+    requesterUserId: uuid("requester_user_id").notNull(),
+    requesterName: text("requester_name").notNull(),
+    requestDate: date("request_date").notNull(),
+    priority: text("priority").default("normal").notNull(),
+    reason: text("reason").notNull(),
+    notes: text("notes"),
+    status: text("status").default("draft").notNull(),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    decidedByUserId: uuid("decided_by_user_id"),
+    decidedByName: text("decided_by_name"),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    decisionComment: text("decision_comment"),
+    cancelledByUserId: uuid("cancelled_by_user_id"),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    cancelReason: text("cancel_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("stock_requests_client_idx").on(table.businessId, table.clientRequestId),
+    index("stock_requests_status_idx").on(table.businessId, table.status, table.createdAt),
+    index("stock_requests_requester_idx").on(table.businessId, table.requesterUserId, table.createdAt),
+  ],
+);
+
+export const stockRequestItems = pgTable(
+  "stock_request_items",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    requestId: uuid("request_id")
+      .references(() => stockRequests.id, { onDelete: "restrict" })
+      .notNull(),
+    inventoryItemId: uuid("inventory_item_id")
+      .references(() => inventoryItems.id, { onDelete: "restrict" })
+      .notNull(),
+    itemName: text("item_name").notNull(),
+    category: text("category").notNull(),
+    unit: text("unit").notNull(),
+    requestedQuantity: numeric("requested_quantity", { precision: 18, scale: 3 }).notNull(),
+    approvedQuantity: numeric("approved_quantity", { precision: 18, scale: 3 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("stock_request_items_once_idx").on(table.requestId, table.inventoryItemId)],
+);
+
+export const stockRequestDecisions = pgTable("stock_request_decisions", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  businessId: uuid("business_id")
+    .references(() => businesses.id, { onDelete: "restrict" })
+    .notNull(),
+  requestId: uuid("request_id")
+    .references(() => stockRequests.id, { onDelete: "restrict" })
+    .notNull(),
+  decision: text("decision").notNull(),
+  decidedByUserId: uuid("decided_by_user_id").notNull(),
+  decidedByName: text("decided_by_name").notNull(),
+  decidedAt: timestamp("decided_at", { withTimezone: true }).defaultNow().notNull(),
+  comment: text("comment"),
+  lines: jsonb("lines").notNull(),
+});
+
+export const stockRequestFulfillments = pgTable("stock_request_fulfillments", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  businessId: uuid("business_id")
+    .references(() => businesses.id, { onDelete: "restrict" })
+    .notNull(),
+  requestId: uuid("request_id")
+    .references(() => stockRequests.id, { onDelete: "restrict" })
+    .notNull(),
+  fulfillmentNumber: integer("fulfillment_number").notNull(),
+  clientFulfillmentId: uuid("client_fulfillment_id").notNull(),
+  contentHash: text("content_hash").notNull(),
+  fulfilledOn: date("fulfilled_on").notNull(),
+  issuedByUserId: uuid("issued_by_user_id").notNull(),
+  issuedByName: text("issued_by_name").notNull(),
+  receivedByName: text("received_by_name").notNull(),
+  notes: text("notes"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  confirmedByUserId: uuid("confirmed_by_user_id"),
+  confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+  confirmationNote: text("confirmation_note"),
+});
+
+export const stockRequestFulfillmentItems = pgTable("stock_request_fulfillment_items", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  businessId: uuid("business_id")
+    .references(() => businesses.id, { onDelete: "restrict" })
+    .notNull(),
+  fulfillmentId: uuid("fulfillment_id")
+    .references(() => stockRequestFulfillments.id, { onDelete: "restrict" })
+    .notNull(),
+  requestItemId: uuid("request_item_id")
+    .references(() => stockRequestItems.id, { onDelete: "restrict" })
+    .notNull(),
+  inventoryItemId: uuid("inventory_item_id")
+    .references(() => inventoryItems.id, { onDelete: "restrict" })
+    .notNull(),
+  quantity: numeric("quantity", { precision: 18, scale: 3 }).notNull(),
+  unit: text("unit").notNull(),
+  movementId: uuid("movement_id")
+    .references(() => inventoryStockMovements.id, { onDelete: "restrict" })
+    .notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+// --------------------------------------------------
+// DAILY CLOSINGS AND CASH HANDOVERS (Modules 5 and 6)
+// --------------------------------------------------
+
+export const dailyClosings = pgTable(
+  "daily_closings",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    closingNumber: bigint("closing_number", { mode: "number" }).generatedAlwaysAsIdentity().notNull(),
+    clientClosingId: uuid("client_closing_id").notNull(),
+    operatorUserId: uuid("operator_user_id").notNull(),
+    operatorName: text("operator_name").notNull(),
+    businessDate: date("business_date").notNull(),
+    status: text("status").default("draft").notNull(),
+    version: integer("version").default(0).notNull(),
+    salesCount: integer("sales_count"),
+    totalSales: numeric("total_sales", { precision: 18, scale: 2 }),
+    cashSales: numeric("cash_sales", { precision: 18, scale: 2 }),
+    transferSales: numeric("transfer_sales", { precision: 18, scale: 2 }),
+    mobileSales: numeric("mobile_sales", { precision: 18, scale: 2 }),
+    voidedCount: integer("voided_count"),
+    voidedTotal: numeric("voided_total", { precision: 18, scale: 2 }),
+    expectedCash: numeric("expected_cash", { precision: 18, scale: 2 }),
+    countedCash: numeric("counted_cash", { precision: 18, scale: 2 }),
+    cashDifference: numeric("cash_difference", { precision: 18, scale: 2 }),
+    explanation: text("explanation"),
+    notes: text("notes"),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    reviewedByUserId: uuid("reviewed_by_user_id"),
+    reviewedByName: text("reviewed_by_name"),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    reviewComment: text("review_comment"),
+    flagged: boolean("flagged").default(false).notNull(),
+    adjustmentAmount: numeric("adjustment_amount", { precision: 18, scale: 2 }),
+    adjustmentJournalEntryId: uuid("adjustment_journal_entry_id"),
+    adjustedByUserId: uuid("adjusted_by_user_id"),
+    adjustedAt: timestamp("adjusted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("daily_closings_operator_date_idx").on(table.businessId, table.operatorUserId, table.businessDate),
+    uniqueIndex("daily_closings_client_idx").on(table.businessId, table.clientClosingId),
+  ],
+);
+
+export const dailyClosingSales = pgTable("daily_closing_sales", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  businessId: uuid("business_id")
+    .references(() => businesses.id, { onDelete: "restrict" })
+    .notNull(),
+  closingId: uuid("closing_id")
+    .references(() => dailyClosings.id, { onDelete: "restrict" })
+    .notNull(),
+  version: integer("version").notNull(),
+  saleId: uuid("sale_id")
+    .references(() => sales.id, { onDelete: "restrict" })
+    .notNull(),
+  saleNumber: bigint("sale_number", { mode: "number" }).notNull(),
+  paymentMethod: text("payment_method").notNull(),
+  amount: numeric("amount", { precision: 18, scale: 2 }).notNull(),
+  saleStatus: text("sale_status").notNull(),
+  soldAt: timestamp("sold_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const dailyClosingRevisions = pgTable("daily_closing_revisions", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  businessId: uuid("business_id")
+    .references(() => businesses.id, { onDelete: "restrict" })
+    .notNull(),
+  closingId: uuid("closing_id")
+    .references(() => dailyClosings.id, { onDelete: "restrict" })
+    .notNull(),
+  version: integer("version").notNull(),
+  snapshot: jsonb("snapshot").notNull(),
+  submittedByUserId: uuid("submitted_by_user_id").notNull(),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const cashHandovers = pgTable(
+  "cash_handovers",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    businessId: uuid("business_id")
+      .references(() => businesses.id, { onDelete: "restrict" })
+      .notNull(),
+    handoverNumber: bigint("handover_number", { mode: "number" }).generatedAlwaysAsIdentity().notNull(),
+    clientHandoverId: uuid("client_handover_id").notNull(),
+    contentHash: text("content_hash").notNull(),
+    operatorUserId: uuid("operator_user_id").notNull(),
+    operatorName: text("operator_name").notNull(),
+    receivingFounderId: uuid("receiving_founder_id").notNull(),
+    receivingFounderName: text("receiving_founder_name").notNull(),
+    declaredAmount: numeric("declared_amount", { precision: 18, scale: 2 }).notNull(),
+    handoverAt: timestamp("handover_at", { withTimezone: true }).notNull(),
+    businessDate: date("business_date"),
+    closingId: uuid("closing_id").references(() => dailyClosings.id, { onDelete: "restrict" }),
+    notes: text("notes"),
+    status: text("status").default("draft").notNull(),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    receivedAmount: numeric("received_amount", { precision: 18, scale: 2 }),
+    confirmedByUserId: uuid("confirmed_by_user_id"),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    confirmationNote: text("confirmation_note"),
+    journalEntryId: uuid("journal_entry_id"),
+    disputedAt: timestamp("disputed_at", { withTimezone: true }),
+    disputeReason: text("dispute_reason"),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    cancelReason: text("cancel_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("cash_handovers_client_idx").on(table.businessId, table.clientHandoverId),
+    index("cash_handovers_operator_idx").on(table.businessId, table.operatorUserId, table.createdAt),
   ],
 );

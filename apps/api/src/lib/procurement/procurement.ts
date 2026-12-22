@@ -37,6 +37,7 @@ import {
   reverseJournalEntryInTransaction,
 } from "@/lib/finance/ledger";
 import { hashCanonicalRequest } from "@/lib/finance/payment-integrity";
+import { assertActiveCategories } from "./item-categories";
 import {
   calculateProcurementLineAmounts,
   normalizeProcurementMoney,
@@ -51,8 +52,7 @@ import {
 } from "@/lib/finance/money";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
-type ProcurementCategory =
-  (typeof import("@/db/schema").procurementCategoryEnum.enumValues)[number];
+type ProcurementCategory = string;
 type ApprovalDecision = "approved" | "rejected";
 
 const uuidPattern =
@@ -245,6 +245,12 @@ async function validatePurchaseOrderLineReferences(
     );
   }
 
+  await assertActiveCategories(
+    tx,
+    businessId,
+    lines.map((line) => line.category),
+  );
+
   const inventoryIds = [
     ...new Set(
       lines
@@ -413,6 +419,7 @@ export async function createInventoryItem(
   const baseUnit = requiredText(input.baseUnit, "base unit", 32);
   return db.transaction(async (tx) => {
     await lockBusinessAndAuthorize(tx, actor, input.businessId);
+    await assertActiveCategories(tx, input.businessId, [input.category]);
     const [item] = await tx
       .insert(inventoryItems)
       .values({
@@ -793,7 +800,7 @@ export async function createPurchaseOrder(
   actor: AuthenticatedContext,
   input: {
     businessId: string;
-    supplierId: string;
+    supplierId: string | null;
     orderDate: string;
     expectedDate: string | null;
     notes: string | null;
@@ -853,19 +860,21 @@ export async function createPurchaseOrder(
         idempotent: true,
       };
     }
-    const [supplier] = await tx
-      .select({ id: suppliers.id, status: suppliers.status })
-      .from(suppliers)
-      .where(
-        and(
-          eq(suppliers.id, input.supplierId),
-          eq(suppliers.businessId, input.businessId),
-        ),
-      )
-      .for("update");
-    if (!supplier) throw new Error("Not found: supplier not found");
-    if (supplier.status !== "active") {
-      throw new Error("Conflict: purchase orders require an active supplier");
+    if (input.supplierId) {
+      const [supplier] = await tx
+        .select({ id: suppliers.id, status: suppliers.status })
+        .from(suppliers)
+        .where(
+          and(
+            eq(suppliers.id, input.supplierId),
+            eq(suppliers.businessId, input.businessId),
+          ),
+        )
+        .for("update");
+      if (!supplier) throw new Error("Not found: supplier not found");
+      if (supplier.status !== "active") {
+        throw new Error("Conflict: purchase orders require an active supplier");
+      }
     }
     const founders = await requirePartners(tx, input.businessId);
     await validatePurchaseOrderLineReferences(tx, input.businessId, lines);
@@ -964,7 +973,7 @@ export async function listPurchaseOrders(
       supplierName: suppliers.name,
     })
     .from(purchaseOrders)
-    .innerJoin(
+    .leftJoin(
       suppliers,
       and(
         eq(suppliers.id, purchaseOrders.supplierId),

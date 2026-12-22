@@ -134,6 +134,69 @@
       "when": 1797341202540,
       "tag": "0018_inventory_management_extension",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797341202541,
+      "tag": "0019_expense_attachments",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797341202542,
+      "tag": "0020_communication",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797341202543,
+      "tag": "0021_custom_categories_optional_supplier",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797341202544,
+      "tag": "0022_sales_operator_role",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797341202545,
+      "tag": "0023_sales_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797344802545,
+      "tag": "0024_sales_management",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797348402545,
+      "tag": "0025_production_management",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797434802545,
+      "tag": "0026_stock_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797521202545,
+      "tag": "0027_closings_and_handovers",
+      "breakpoints": true
     }
   ]
 }

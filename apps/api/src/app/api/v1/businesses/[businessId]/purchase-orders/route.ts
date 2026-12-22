@@ -14,16 +14,7 @@ import {
 
 const itemSchema = z
   .object({
-    category: z.enum([
-      "peanuts",
-      "packaging_materials",
-      "jars_and_lids",
-      "labels",
-      "other_raw_materials",
-      "production_equipment",
-      "maintenance_materials",
-      "other_business_supplies",
-    ]),
+    category: z.string().trim().min(1).max(60),
     inventoryItemId: uuidSchema.nullable().optional(),
     ledgerAccountId: uuidSchema,
     description: z.string().trim().min(1).max(500),
@@ -37,7 +28,7 @@ const itemSchema = z
 
 const purchaseOrderSchema = z
   .object({
-    supplierId: uuidSchema,
+    supplierId: uuidSchema.nullable().optional(),
     orderDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     expectedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
     notes: z.string().trim().max(4000).nullable().optional(),
@@ -67,7 +58,7 @@ export async function POST(request: Request, context: RouteContext) {
     const body = purchaseOrderSchema.parse(await parseJsonBody(request));
     const result = await createPurchaseOrder(actor, {
       businessId,
-      supplierId: body.supplierId,
+      supplierId: body.supplierId ?? null,
       orderDate: body.orderDate,
       expectedDate: body.expectedDate ?? null,
       notes: body.notes ?? null,

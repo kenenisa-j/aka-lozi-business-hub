@@ -7,10 +7,17 @@ import {
   type ActiveMembership,
   type AuthenticatedContext,
   type DbExecutor,
+  type MemberAccessOptions,
   type MemberRole,
 } from "./authorization-core";
 
-export type { ActiveMembership, AuthenticatedContext, DbExecutor, MemberRole };
+export type {
+  ActiveMembership,
+  AuthenticatedContext,
+  DbExecutor,
+  MemberAccessOptions,
+  MemberRole,
+};
 
 /**
  * NOTE ON RLS & PRIVILEGED DB CONNECTIONS:
@@ -22,8 +29,9 @@ export async function requireActiveMember(
   actor: AuthenticatedContext,
   businessId: string,
   executor: DbExecutor = db,
+  options: MemberAccessOptions = {},
 ): Promise<ActiveMembership> {
-  return requireActiveMemberWithExecutor(actor, businessId, executor);
+  return requireActiveMemberWithExecutor(actor, businessId, executor, options);
 }
 
 export async function requireBusinessRole(
@@ -45,12 +53,14 @@ export async function requireBusinessPermission(
   businessId: string,
   permissionKey: string,
   executor: DbExecutor = db,
+  options: MemberAccessOptions = {},
 ): Promise<ActiveMembership> {
   return requireBusinessPermissionWithExecutor(
     actor,
     businessId,
     permissionKey,
     executor,
+    options,
   );
 }
 

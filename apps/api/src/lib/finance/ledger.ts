@@ -92,6 +92,7 @@ async function lockBusinessAndRequirePartner(
   tx: Transaction,
   actor: AuthenticatedContext,
   businessId: string,
+  trustedSystemPosting = false,
 ) {
   const [business] = await tx
     .select({ id: businesses.id })
@@ -101,7 +102,11 @@ async function lockBusinessAndRequirePartner(
   if (!business) {
     throw new Error("Not found: business not found");
   }
-  await requireBusinessRole(actor, businessId, ["partner"], tx);
+  // Only server-side sales code passes trustedSystemPosting (the caller has already
+  // checked the member); it is never reachable from request input.
+  if (!trustedSystemPosting) {
+    await requireBusinessRole(actor, businessId, ["partner"], tx);
+  }
 }
 
 async function getEntryWithLines(
@@ -619,6 +624,7 @@ export async function postJournalEntryInTransaction(
   tx: Transaction,
   actor: AuthenticatedContext,
   input: PostJournalEntryInput,
+  options: { trustedSystemPosting?: boolean } = {},
 ) {
   const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
   const description = normalizeDescription(input.description);
@@ -647,7 +653,12 @@ export async function postJournalEntryInTransaction(
     lines: JSON.stringify(lines),
   });
 
-  await lockBusinessAndRequirePartner(tx, actor, input.businessId);
+  await lockBusinessAndRequirePartner(
+    tx,
+    actor,
+    input.businessId,
+    options.trustedSystemPosting === true,
+  );
   const existing = await findExistingEntry(
     tx,
     input.businessId,

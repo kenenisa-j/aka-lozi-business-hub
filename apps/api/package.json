@@ -11,7 +11,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:generate:fresh": "drizzle-kit generate --config=drizzle.fresh.config.ts",
     "db:migrate:fresh": "drizzle-kit migrate --config=drizzle.fresh.config.ts",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "test:integration": "node --experimental-strip-types --no-warnings --import ./scripts/test-support/register.mjs scripts/integration/production.integration.mjs && node --experimental-strip-types --no-warnings --import ./scripts/test-support/register.mjs scripts/integration/stock-requests.integration.mjs && node --experimental-strip-types --no-warnings --import ./scripts/test-support/register.mjs scripts/integration/cash-and-reports.integration.mjs"
   },
   "dependencies": {
     "drizzle-orm": "^0.38.4",
