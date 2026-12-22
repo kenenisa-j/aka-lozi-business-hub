@@ -1,0 +1,43 @@
+{
+  "expo": {
+    "name": "AKA LOZI",
+    "slug": "aka-lozi",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "akalozi",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "com.akalozi.businesshub",
+      "adaptiveIcon": {
+        "backgroundColor": "#1F3A33"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#F7F5F0",
+          "image": "./assets/brand/aka-lozi-logo.png",
+          "imageWidth": 220,
+          "resizeMode": "contain"
+        }
+      ],
+      "expo-asset",
+      "expo-font",
+      "expo-secure-store",
+      "expo-sqlite",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "AKA LOZI uses your photos so you can attach receipts to expenses.",
+          "cameraPermission": "AKA LOZI uses the camera so you can photograph receipts for expenses."
+        }
+      ],
+      "@react-native-community/datetimepicker"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
