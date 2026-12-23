@@ -12,6 +12,8 @@ export interface SettlementLine {
   toName: string;
   /** Whose share it is (for "share" lines). */
   fromName: string | null;
+  toId: string;
+  fromId: string | null;
   cents: number;
 }
 
@@ -41,14 +43,68 @@ export function buildSettlements(founders: readonly SettlementFounder[]): Settle
           kind: "share",
           toName: nameOf(payer),
           fromName: nameOf(other),
+          toId: payer.founderUserId,
+          fromId: other.founderUserId,
           cents,
         });
       }
     }
     const loan = toCents(payer.founderLoansPayable);
     if (loan > 0) {
-      lines.push({ key: `loan-${payer.founderUserId}`, kind: "loan", toName: nameOf(payer), fromName: null, cents: loan });
+      lines.push({ key: `loan-${payer.founderUserId}`, kind: "loan", toName: nameOf(payer), fromName: null, toId: payer.founderUserId, fromId: null, cents: loan });
     }
   }
   return lines;
+}
+
+export interface StatementLine {
+  key: string;
+  /** The other person, or "the business" for a loan. */
+  otherName: string;
+  cents: number;
+  kind: "share" | "loan";
+}
+
+export interface FounderStatement {
+  founderUserId: string;
+  founderName: string;
+  /** What others (or the business) owe this founder. */
+  owedToThem: StatementLine[];
+  /** What this founder owes other founders. */
+  theyOwe: StatementLine[];
+  owedToThemCents: number;
+  theyOweCents: number;
+}
+
+/**
+ * Each founder's own picture: who owes them, and whom they owe. Only the people involved
+ * are listed, so a founder with nothing outstanding shows nothing, not a column of zeros.
+ */
+export function buildStatements(founders: readonly SettlementFounder[], lines: readonly SettlementLine[]): FounderStatement[] {
+  return founders.map((f) => {
+    const owedToThem: StatementLine[] = [];
+    const theyOwe: StatementLine[] = [];
+    for (const l of lines) {
+      if (l.toId === f.founderUserId) {
+        owedToThem.push({
+          key: l.key,
+          otherName: l.kind === "loan" ? "the business" : (l.fromName ?? "Founding Partner"),
+          cents: l.cents,
+          kind: l.kind,
+        });
+      }
+      if (l.fromId === f.founderUserId) {
+        theyOwe.push({ key: l.key, otherName: l.toName, cents: l.cents, kind: l.kind });
+      }
+    }
+    const sum = (a: StatementLine[]) => a.reduce((t, x) => t + x.cents, 0);
+    return {
+      founderUserId: f.founderUserId,
+      founderName: nameOf(f),
+      owedToThem,
+      theyOwe,
+      owedToThemCents: sum(owedToThem),
+      theyOweCents: sum(theyOwe),
+    };
+  });
 }

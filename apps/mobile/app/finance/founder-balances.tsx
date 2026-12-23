@@ -14,7 +14,7 @@ import { useSafeBack } from "@/hooks/use-safe-back";
 import { useAuth, useSignedInAccount } from "@/features/auth/AuthProvider";
 import { useBusinessResource } from "@/features/dashboard/use-business-resource";
 import { parseDetailedFounderBalances } from "@/features/finance/parsers";
-import { buildSettlements } from "@/features/finance/settlements";
+import { buildSettlements, buildStatements } from "@/features/finance/settlements";
 import { formatMoney } from "@/lib/format";
 import { colors, radius, shadows, spacing, typography } from "@/theme";
 
@@ -56,6 +56,11 @@ export default function FounderBalancesScreen() {
   const settlements = useMemo(
     () => (balancesRes.state.status === "ready" ? buildSettlements(balancesRes.state.data.founders) : []),
     [balancesRes.state],
+  );
+
+  const statements = useMemo(
+    () => (balancesRes.state.status === "ready" ? buildStatements(balancesRes.state.data.founders, settlements) : []),
+    [balancesRes.state, settlements],
   );
 
   if (!account || !activeMembership) {
@@ -119,76 +124,67 @@ export default function FounderBalancesScreen() {
             </View>
           </View>
 
-          {settlements.length > 0 ? (
-            <Card>
-              <Text style={styles.founderName}>Who owes whom</Text>
-              {settlements.map((line) => (
-                <BalanceRow
-                  key={line.key}
-                  label={
-                    line.kind === "share"
-                      ? `${line.fromName}'s share → ${line.toName}`
-                      : `Loan from ${line.toName}`
-                  }
-                  value={formatMoney((line.cents / 100).toFixed(2), balancesCurrency)}
-                />
-              ))}
-              <Text style={styles.settleHint}>
-                A founder&apos;s share is part of an expense another founder paid from their own pocket. The business pays it back to that founder.
-              </Text>
-            </Card>
-          ) : null}
-
           <View style={styles.list}>
-            {balancesRes.state.data.founders.map((f) => {
+            {statements.map((st) => {
+              const f = balancesRes.state.status === "ready" ? balancesRes.state.data.founders.find((x) => x.founderUserId === st.founderUserId) : undefined;
               const currency = balancesCurrency;
-              const isMe = f.founderUserId === account.user.id;
+              const isMe = st.founderUserId === account.user.id;
+              const money = (cents: number) => formatMoney((cents / 100).toFixed(2), currency);
+              const others = f
+                ? ([
+                    ["Capital contributions", f.capitalContributions],
+                    ["Salary payable", f.salaryPayable],
+                    ["Advances receivable", f.advancesReceivable],
+                    ["Withdrawals", f.withdrawals],
+                    ["Profit distributions", f.profitDistributions],
+                  ] as const).filter(([, v]) => Number.parseFloat(v || "0") !== 0)
+                : [];
               return (
-                <Card key={f.founderUserId}>
+                <Card key={st.founderUserId}>
                   <View style={styles.founderHeader}>
-                    <Text style={styles.founderName}>
-                      {f.founderName || "Founding Partner"}
-                    </Text>
+                    <Text style={styles.founderName}>{st.founderName}</Text>
                     {isMe ? <Badge label="You" tone="brand" /> : null}
                   </View>
 
-                  <BalanceRow
-                    label="Capital Contributions"
-                    value={formatMoney(f.capitalContributions, currency)}
-                  />
-                  <BalanceRow
-                    label="Total Owed to Founder"
-                    value={formatMoney(f.totalPayable, currency)}
-                    strong
-                  />
-                  <BalanceRow
-                    label="Founder Loans Payable"
-                    value={formatMoney(f.founderLoansPayable, currency)}
-                  />
-                  <BalanceRow
-                    label="Reimbursements Payable"
-                    value={formatMoney(f.reimbursementPayable, currency)}
-                  />
-                  <BalanceRow
-                    label="Salary Payable"
-                    value={formatMoney(f.salaryPayable, currency)}
-                  />
-                  <BalanceRow
-                    label="Advances Receivable"
-                    value={formatMoney(f.advancesReceivable, currency)}
-                  />
-                  <BalanceRow
-                    label="Withdrawals"
-                    value={formatMoney(f.withdrawals, currency)}
-                  />
-                  <BalanceRow
-                    label="Profit Distributions"
-                    value={formatMoney(f.profitDistributions, currency)}
-                  />
+                  {st.owedToThem.length > 0 ? (
+                    <>
+                      <Text style={styles.groupTitle}>{isMe ? "Owed to you" : `Owed to ${st.founderName}`}</Text>
+                      {st.owedToThem.map((l) => (
+                        <BalanceRow key={l.key} label={l.kind === "loan" ? "Loan, from the business" : `From ${l.otherName}`} value={money(l.cents)} />
+                      ))}
+                      <BalanceRow label="Total owed" value={money(st.owedToThemCents)} strong />
+                    </>
+                  ) : null}
+
+                  {st.theyOwe.length > 0 ? (
+                    <>
+                      <Text style={styles.groupTitle}>{isMe ? "You owe" : `${st.founderName} owes`}</Text>
+                      {st.theyOwe.map((l) => (
+                        <BalanceRow key={l.key} label={`To ${l.otherName}`} value={money(l.cents)} />
+                      ))}
+                      <BalanceRow label="Total to pay" value={money(st.theyOweCents)} strong />
+                    </>
+                  ) : null}
+
+                  {st.owedToThem.length === 0 && st.theyOwe.length === 0 ? (
+                    <Text style={styles.settleHint}>Nothing owed either way.</Text>
+                  ) : null}
+
+                  {others.length > 0 ? (
+                    <>
+                      <Text style={styles.groupTitle}>Other</Text>
+                      {others.map(([label, value]) => (
+                        <BalanceRow key={label} label={label} value={formatMoney(value, currency)} />
+                      ))}
+                    </>
+                  ) : null}
                 </Card>
               );
             })}
           </View>
+          <Text style={styles.settleHint}>
+            When a founder pays for the business from their own pocket, the other founders owe them their share. The business pays it back to that founder.
+          </Text>
         </>
       )}
     </ScreenContainer>
@@ -279,10 +275,19 @@ const styles = StyleSheet.create({
   balanceLabel: {
     ...typography.caption,
     color: colors.textSecondary,
+    flex: 1,
+    flexShrink: 1,
   },
   balanceValue: {
     ...typography.bodyMedium,
     color: colors.textPrimary,
+    flexShrink: 0,
+    marginLeft: spacing.md,
+  },
+  groupTitle: {
+    ...typography.label,
+    color: colors.textMuted,
+    marginTop: spacing.md,
   },
   balanceValueStrong: {
     fontWeight: "700",
