@@ -2,15 +2,13 @@ import { Image, StyleSheet } from "react-native";
 import logoSource from "../../../assets/brand/aka-lozi-logo.png";
 
 /**
- * AKA LOZI logo lockup (mark + "AKA LOZI" + "BUSINESS HUB").
- *
- * TEMPORARY ASSET: `assets/brand/aka-lozi-logo.png` was extracted from the
- * approved Section 1 design reference (612×422 px, transparent background) because
- * no official logo file exists in the repository. Replace it with the official
- * high-resolution export (same file name) when available and update
- * ASPECT_RATIO if its proportions differ. The native splash (app.json) uses it too.
+ * AKA LOZI logo: the peanut mascot on the wooden sign (transparent background).
+ * Cut from the supplied artwork, so replace `assets/brand/aka-lozi-logo.png` with the
+ * official high-resolution export (same file name) and update ASPECT_RATIO if its
+ * proportions differ. The native splash (app.json) uses it too. The earlier green
+ * "Business Hub" lockup is kept as `aka-lozi-logo-business-hub-green.png`.
  */
-const ASPECT_RATIO = 612 / 422;
+const ASPECT_RATIO = 1010 / 528;
 
 export function BrandLogo({ width = 180 }: { width?: number }) {
   return (
@@ -19,7 +17,7 @@ export function BrandLogo({ width = 180 }: { width?: number }) {
       style={[styles.logo, { width, height: width / ASPECT_RATIO }]}
       resizeMode="contain"
       accessibilityRole="image"
-      accessibilityLabel="AKA LOZI Business Hub"
+      accessibilityLabel="AKA LOZI"
     />
   );
 }
